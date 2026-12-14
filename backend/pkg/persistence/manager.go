@@ -138,10 +138,7 @@ func (pm *PersistenceManager) Insert(word string) error {
 	// 3. Track write threshold
 	pm.writeCount++
 	if pm.maxWrites > 0 && pm.writeCount >= pm.maxWrites {
-		// Release lock before running CreateSnapshot because CreateSnapshot uses its own lock block
-		pm.mu.Unlock()
-		defer pm.mu.Lock() // Re-acquire lock for the defer block to unlock cleanly
-		if err := pm.CreateSnapshot(); err != nil {
+		if err := pm.createSnapshotLocked(); err != nil {
 			log.Printf("[Persistence] Error during threshold snapshot: %v", err)
 		}
 	}
@@ -165,9 +162,7 @@ func (pm *PersistenceManager) Select(word string) error {
 	// 3. Track write threshold
 	pm.writeCount++
 	if pm.maxWrites > 0 && pm.writeCount >= pm.maxWrites {
-		pm.mu.Unlock()
-		defer pm.mu.Lock()
-		if err := pm.CreateSnapshot(); err != nil {
+		if err := pm.createSnapshotLocked(); err != nil {
 			log.Printf("[Persistence] Error during threshold snapshot: %v", err)
 		}
 	}
@@ -179,9 +174,12 @@ func (pm *PersistenceManager) Select(word string) error {
 func (pm *PersistenceManager) CreateSnapshot() error {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	return pm.createSnapshotLocked()
+}
 
+func (pm *PersistenceManager) createSnapshotLocked() error {
 	log.Printf("[Persistence] Creating snapshot at %s...", pm.snapshotPath)
-	
+
 	// Export words from the Trie
 	entries := pm.trie.ExportWords()
 

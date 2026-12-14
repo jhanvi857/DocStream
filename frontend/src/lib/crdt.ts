@@ -18,9 +18,14 @@ export interface Op {
   created_at?: string;
 }
 
+const MAX_PENDING_OPS = 10000;
+const MAX_PENDING_DELETES = 10000;
+
 export class CRDTDoc {
   docID: string;
   chars: CRDTChar[];
+  private pendingOps: Op[] = [];
+  private pendingDeletes: Set<string> = new Set();
 
   constructor(docID: string, chars: CRDTChar[] = []) {
     this.docID = docID;
@@ -47,26 +52,44 @@ export class CRDTDoc {
   }
 
   insert(op: Op) {
-    // Avoid double-insertion
-    if (this.chars.some(c => c.id === op.char_id)) {
+    if (!this.insertSingle(op)) {
+      if (!this.pendingOps.some(p => p.char_id === op.char_id)) {
+        if (this.pendingOps.length >= MAX_PENDING_OPS) {
+          this.pendingOps.shift();
+        }
+        this.pendingOps.push(op);
+      }
       return;
     }
+    this.drainPending();
+  }
 
-    const newChar: CRDTChar = {
-      id: op.char_id,
-      char: op.char,
-      after_id: op.after_id,
-      is_deleted: false,
-    };
+  private insertSingle(op: Op): boolean {
+    // Avoid double-insertion
+    if (this.chars.some(c => c.id === op.char_id)) {
+      return true;
+    }
 
     // 1. Locate the baseline position
     let insertIdx = -1;
     if (op.after_id) {
       insertIdx = this.chars.findIndex(c => c.id === op.after_id);
       if (insertIdx === -1) {
-        insertIdx = this.chars.length - 1;
+        return false;
       }
     }
+
+    const isDeleted = this.pendingDeletes.has(op.char_id);
+    if (isDeleted) {
+      this.pendingDeletes.delete(op.char_id);
+    }
+
+    const newChar: CRDTChar = {
+      id: op.char_id,
+      char: op.char,
+      after_id: op.after_id,
+      is_deleted: isDeleted,
+    };
 
     // 2. Resolve concurrent sibling inserts (RGA scan forward)
     let scanIdx = insertIdx + 1;
@@ -92,13 +115,37 @@ export class CRDTDoc {
 
     // 3. Insert character node at the resolved index
     this.chars.splice(scanIdx, 0, newChar);
+    return true;
+  }
+
+  private drainPending() {
+    while (this.pendingOps.length > 0) {
+      let progressed = false;
+      const remaining: Op[] = [];
+      for (const op of this.pendingOps) {
+        if (this.insertSingle(op)) {
+          progressed = true;
+        } else {
+          remaining.push(op);
+        }
+      }
+      this.pendingOps = remaining;
+      if (!progressed) {
+        break;
+      }
+    }
   }
 
   delete(op: Op) {
     const charNode = this.chars.find(c => c.id === op.char_id);
     if (charNode) {
       charNode.is_deleted = true;
+      return;
     }
+    if (!this.pendingDeletes.has(op.char_id) && this.pendingDeletes.size >= MAX_PENDING_DELETES) {
+      throw new Error(`pending deletes buffer full (${MAX_PENDING_DELETES})`);
+    }
+    this.pendingDeletes.add(op.char_id);
   }
 }
 

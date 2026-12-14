@@ -15,13 +15,23 @@ type CRDTChar struct {
 	IsDeleted bool   `json:"is_deleted"` // Tombstone marker
 }
 
-// the ordered sequence of character nodes.
+const (
+	maxPendingOps     = 10000
+	maxPendingDeletes = 10000
+)
+
+// CRDTDoc is the ordered sequence of character nodes.
 type CRDTDoc struct {
-	Chars []*CRDTChar `json:"chars"`
+	Chars          []*CRDTChar     `json:"chars"`
+	pendingOps     []Op            `json:"-"`
+	pendingDeletes map[string]bool `json:"-"`
 }
 
 func NewCRDTDoc() *CRDTDoc {
-	return &CRDTDoc{Chars: make([]*CRDTChar, 0)}
+	return &CRDTDoc{
+		Chars:          make([]*CRDTChar, 0),
+		pendingDeletes: make(map[string]bool),
+	}
 }
 
 // single collaborative operation to apply.
@@ -43,26 +53,38 @@ func (d *CRDTDoc) Apply(op Op) error {
 	case "insert":
 		return d.Insert(op)
 	case "delete":
-		d.Delete(op)
+		return d.Delete(op)
 	default:
 		return fmt.Errorf("unknown operation type: %s", op.OpType)
 	}
-	return nil
 }
 
 func (d *CRDTDoc) Insert(op Op) error {
+	if !d.insertSingle(op) {
+		// Parent AfterID has not arrived yet; buffer until dependency arrives.
+		for _, p := range d.pendingOps {
+			if p.CharID == op.CharID {
+				return nil
+			}
+		}
+		if len(d.pendingOps) >= maxPendingOps {
+			return fmt.Errorf("pending operations buffer full (%d)", maxPendingOps)
+		}
+		d.pendingOps = append(d.pendingOps, op)
+		return nil
+	}
+
+	// Drain any buffered ops whose AfterID is now present.
+	d.drainPending()
+	return nil
+}
+
+func (d *CRDTDoc) insertSingle(op Op) bool {
 	// Prevent duplicate applications of the same operation ID
 	for _, c := range d.Chars {
 		if c.ID == op.CharID {
-			return nil
+			return true
 		}
-	}
-
-	newChar := &CRDTChar{
-		ID:        op.CharID,
-		Char:      op.Char,
-		AfterID:   op.AfterID,
-		IsDeleted: false,
 	}
 
 	// 1. Locate the insert baseline position
@@ -74,10 +96,23 @@ func (d *CRDTDoc) Insert(op Op) error {
 				break
 			}
 		}
-		// If the requested parent ID is missing, fallback to appending at the end of the document
+		// Parent not yet present: defer instead of appending at end.
 		if insertIdx == -1 {
-			insertIdx = len(d.Chars) - 1
+			return false
 		}
+	}
+
+	isDeleted := false
+	if d.pendingDeletes != nil && d.pendingDeletes[op.CharID] {
+		isDeleted = true
+		delete(d.pendingDeletes, op.CharID)
+	}
+
+	newChar := &CRDTChar{
+		ID:        op.CharID,
+		Char:      op.Char,
+		AfterID:   op.AfterID,
+		IsDeleted: isDeleted,
 	}
 
 	// 2. Resolve concurrent inserts (RGA scan forward)
@@ -106,17 +141,43 @@ func (d *CRDTDoc) Insert(op Op) error {
 	d.Chars = append(d.Chars, nil)
 	copy(d.Chars[scanIdx+1:], d.Chars[scanIdx:])
 	d.Chars[scanIdx] = newChar
-	return nil
+	return true
 }
 
-// Delete marks a character node as a tombstone.
-func (d *CRDTDoc) Delete(op Op) {
-	for _, c := range d.Chars {
-		if c.ID == op.CharID {
-			c.IsDeleted = true
+func (d *CRDTDoc) drainPending() {
+	for len(d.pendingOps) > 0 {
+		progressed := false
+		remaining := d.pendingOps[:0]
+		for _, op := range d.pendingOps {
+			if d.insertSingle(op) {
+				progressed = true
+			} else {
+				remaining = append(remaining, op)
+			}
+		}
+		d.pendingOps = remaining
+		if !progressed {
 			break
 		}
 	}
+}
+
+// Delete marks a character node as a tombstone, or records a pending tombstone if the insert hasn't arrived yet.
+func (d *CRDTDoc) Delete(op Op) error {
+	for _, c := range d.Chars {
+		if c.ID == op.CharID {
+			c.IsDeleted = true
+			return nil
+		}
+	}
+	if d.pendingDeletes == nil {
+		d.pendingDeletes = make(map[string]bool)
+	}
+	if !d.pendingDeletes[op.CharID] && len(d.pendingDeletes) >= maxPendingDeletes {
+		return fmt.Errorf("pending deletes buffer full (%d)", maxPendingDeletes)
+	}
+	d.pendingDeletes[op.CharID] = true
+	return nil
 }
 
 // construct the plain text representation of the document, skipping tombstones.

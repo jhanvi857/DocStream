@@ -1,6 +1,8 @@
 package crdt
 
 import (
+	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 )
@@ -208,5 +210,143 @@ func TestCRDT_ConcurrentInterleavedEditing(t *testing.T) {
 	}
 	if text1 != "Hello BeautifulWorld!" {
 		t.Errorf("unexpected merged text: %q", text1)
+	}
+}
+
+func TestCRDTDoc_OutOfOrderAfterIDAndDelete(t *testing.T) {
+	// Ops arrive before their parent AfterID or before the insert of a deleted char.
+	op1 := Op{CharID: "u1:1", Char: "a", AfterID: "", OpType: "insert"}
+	op2 := Op{CharID: "u1:2", Char: "b", AfterID: "u1:1", OpType: "insert"}
+	op3 := Op{CharID: "u1:3", Char: "c", AfterID: "u1:2", OpType: "insert"}
+	del2 := Op{CharID: "u1:2", OpType: "delete"}
+
+	// Out-of-order arrival: del2, op3, op2, op1
+	doc := NewCRDTDoc()
+	_ = doc.Apply(del2)
+	_ = doc.Apply(op3)
+	_ = doc.Apply(op2)
+	_ = doc.Apply(op1)
+
+	if got := doc.ToText(); got != "ac" {
+		t.Errorf("expected %q after out-of-order convergence, got %q", "ac", got)
+	}
+
+	// Duplicate insert must be idempotent
+	_ = doc.Apply(op2)
+	if len(doc.Chars) != 3 {
+		t.Errorf("expected 3 chars after duplicate insert, got %d", len(doc.Chars))
+	}
+
+	// JSON round-trip
+	raw, err := doc.ToJSON()
+	if err != nil {
+		t.Fatalf("ToJSON failed: %v", err)
+	}
+	reloaded, err := FromJSON(raw)
+	if err != nil {
+		t.Fatalf("FromJSON failed: %v", err)
+	}
+	if reloaded.ToText() != "ac" {
+		t.Errorf("expected %q after JSON round-trip, got %q", "ac", reloaded.ToText())
+	}
+}
+
+func TestCRDTDoc_RandomizedConvergence(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	users := []string{"u1", "u2", "u3", "u4"}
+	clocks := map[string]int{"u1": 0, "u2": 0, "u3": 0, "u4": 0}
+	var allCharIDs []string
+	var ops []Op
+
+	// Generate 250 random insert and delete operations forming concurrent branches.
+	for i := 0; i < 200; i++ {
+		u := users[rng.Intn(len(users))]
+		clocks[u]++
+		charID := fmt.Sprintf("%s:%d", u, clocks[u])
+		afterID := ""
+		if len(allCharIDs) > 0 && rng.Float64() < 0.85 {
+			afterID = allCharIDs[rng.Intn(len(allCharIDs))]
+		}
+		ch := string(rune('a' + (i % 26)))
+		ops = append(ops, Op{
+			CharID:  charID,
+			Char:    ch,
+			AfterID: afterID,
+			OpType:  "insert",
+		})
+		allCharIDs = append(allCharIDs, charID)
+
+		if len(allCharIDs) > 0 && rng.Float64() < 0.25 {
+			delTarget := allCharIDs[rng.Intn(len(allCharIDs))]
+			ops = append(ops, Op{
+				CharID: delTarget,
+				OpType: "delete",
+			})
+		}
+	}
+
+	// Apply ops in 3 different random shuffles to 3 independent replicas.
+	replicas := make([]*CRDTDoc, 3)
+	for r := 0; r < 3; r++ {
+		shuffled := make([]Op, len(ops))
+		copy(shuffled, ops)
+		rRng := rand.New(rand.NewSource(int64(100 + r)))
+		rRng.Shuffle(len(shuffled), func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
+
+		doc := NewCRDTDoc()
+		for _, op := range shuffled {
+			if err := doc.Apply(op); err != nil {
+				t.Fatalf("replica %d failed to apply op: %v", r, err)
+			}
+		}
+		replicas[r] = doc
+	}
+
+	baseline := replicas[0].ToText()
+	for r := 1; r < len(replicas); r++ {
+		if got := replicas[r].ToText(); got != baseline {
+			t.Fatalf("replica %d diverged from replica 0:\nreplica 0: %q\nreplica %d: %q", r, baseline, r, got)
+		}
+		if len(replicas[r].Chars) != len(replicas[0].Chars) {
+			t.Fatalf("replica %d char slice length %d != %d", r, len(replicas[r].Chars), len(replicas[0].Chars))
+		}
+	}
+}
+
+func TestCRDTDoc_PendingBufferBounded(t *testing.T) {
+	doc := NewCRDTDoc()
+	for i := 0; i < maxPendingOps; i++ {
+		err := doc.Apply(Op{
+			CharID:  fmt.Sprintf("attacker:%d", i),
+			Char:    "x",
+			AfterID: "missing:parent",
+			OpType:  "insert",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error before buffer limit at %d: %v", i, err)
+		}
+	}
+	err := doc.Apply(Op{
+		CharID:  "attacker:overflow",
+		Char:    "x",
+		AfterID: "missing:parent",
+		OpType:  "insert",
+	})
+	if err == nil {
+		t.Fatal("expected error when pendingOps buffer is full, got nil")
+	}
+
+	for i := 0; i < maxPendingDeletes; i++ {
+		if err := doc.Apply(Op{
+			CharID: fmt.Sprintf("del:%d", i),
+			OpType: "delete",
+		}); err != nil {
+			t.Fatalf("unexpected error before pendingDeletes limit at %d: %v", i, err)
+		}
+	}
+	if err := doc.Apply(Op{CharID: "del:overflow", OpType: "delete"}); err == nil {
+		t.Fatal("expected error when pendingDeletes buffer is full, got nil")
 	}
 }

@@ -22,12 +22,13 @@ type hubMessage struct {
 	ctx     context.Context
 }
 
-// manage active document sessions and routes real-time communications.
+// Hub manages active document sessions and routes real-time communications.
 type Hub struct {
 	sessions     map[string]*Session
 	register     chan *Client
 	unregister   chan *Client
 	operation    chan hubMessage
+	quit         chan struct{}
 	mu           sync.RWMutex
 	vService     version.Service
 	pubSub       *RedisPubSub
@@ -35,13 +36,14 @@ type Hub struct {
 	tokenManager *auth.TokenManager
 }
 
-// initialize websocket Hub with required dependencies.
+// NewHub initializes a websocket Hub with required dependencies.
 func NewHub(vService version.Service, pubSub *RedisPubSub, docService document.Service, tokenManager *auth.TokenManager) *Hub {
 	return &Hub{
 		sessions:     make(map[string]*Session),
 		register:     make(chan *Client),
 		unregister:   make(chan *Client),
 		operation:    make(chan hubMessage),
+		quit:         make(chan struct{}),
 		vService:     vService,
 		pubSub:       pubSub,
 		docService:   docService,
@@ -49,11 +51,22 @@ func NewHub(vService version.Service, pubSub *RedisPubSub, docService document.S
 	}
 }
 
-// start the central Hub event loop.
+// Run starts the central Hub event loop.
 func (h *Hub) Run() {
 	slog.Info("websocket hub running")
 	for {
 		select {
+		case <-h.quit:
+			h.mu.Lock()
+			for docID, session := range h.sessions {
+				session.Close()
+				close(session.opsChan)
+				delete(h.sessions, docID)
+			}
+			h.mu.Unlock()
+			slog.Info("websocket hub stopped")
+			return
+
 		case client := <-h.register:
 			// Ensure session is created synchronously in the main loop to avoid race conditions
 			session := h.GetOrCreateSession(client.docID)
@@ -99,14 +112,13 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 			slog.Error("failed to unmarshal auth payload", "error", err)
 			return
 		}
-		if payload.Token != "" && h.tokenManager != nil {
+		if payload.Token != "" && h.tokenManager != nil && h.docService != nil {
 			claims, err := h.tokenManager.ValidateAccessToken(payload.Token)
 			if err == nil && claims.UserID != "" {
-				role := document.RoleEditor
-				if h.docService != nil {
-					if r, err := h.docService.GetRole(hm.ctx, session.docID, claims.UserID); err == nil {
-						role = r
-					}
+				role, err := h.docService.GetRole(hm.ctx, session.docID, claims.UserID)
+				if err != nil {
+					slog.Warn("post-handshake auth rejected: insufficient permissions", "userID", claims.UserID, "docID", session.docID)
+					return
 				}
 				session.AuthenticateClient(hm.ctx, hm.client, claims.UserID, role)
 				slog.Info("client authenticated post-handshake", "userID", claims.UserID, "docID", session.docID)
@@ -128,6 +140,10 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 			slog.Warn("discarding operation from read-only client", "userID", hm.client.userID, "docID", session.docID, "role", hm.client.role)
 			return
 		}
+
+		// Enforce authenticated identity and session document ID server-side.
+		op.UserID = hm.client.userID
+		op.DocID = session.docID
 
 		if err := session.ApplyOp(hm.ctx, op, hm.client); err != nil {
 			slog.Error("failed to apply CRDT operation, disconnecting client", "error", err, "docID", session.docID)
@@ -166,7 +182,7 @@ func (h *Hub) GetOrCreateSession(docID string) *Session {
 
 	session, ok := h.sessions[docID]
 	if !ok {
-		session = NewSession(docID, h.vService)
+		session = NewSession(docID, h.vService, h.pubSub)
 		h.sessions[docID] = session
 		slog.Info("session created", "docID", docID)
 
@@ -193,4 +209,13 @@ func (h *Hub) GetActiveSession(docID string) *Session {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.sessions[docID]
+}
+
+// Shutdown signals the Hub event loop to terminate and close active sessions.
+func (h *Hub) Shutdown() {
+	select {
+	case <-h.quit:
+	default:
+		close(h.quit)
+	}
 }

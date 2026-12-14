@@ -42,13 +42,14 @@ type Session struct {
 	wordsTrie *trie.Trie
 }
 
-// document Session with its dependencies.
-func NewSession(docID string, vService version.Service) *Session {
+// NewSession initializes a document Session with its dependencies.
+func NewSession(docID string, vService version.Service, pubSub *RedisPubSub) *Session {
 	return &Session{
 		docID:           docID,
 		clients:         make(map[*Client]bool),
 		crdtDoc:         crdt.NewCRDTDoc(),
 		vService:        vService,
+		pubSub:          pubSub,
 		snapshotVersion: 0,
 		loadedChan:      make(chan struct{}),
 		cursors:         make(map[string]int),
@@ -176,11 +177,11 @@ func (s *Session) Join(client *Client) {
 				Color:    color,
 				Action:   "join",
 			})
-			client.send <- ws.Message{
+			s.trySend(client, ws.Message{
 				Type:    ws.MsgTypePresence,
 				DocID:   s.docID,
 				Payload: payload,
-			}
+			})
 		}
 	}
 	isPending := client.isPendingAuth
@@ -392,11 +393,11 @@ func (s *Session) HandleSync(ctx context.Context, client *Client, lastSeenClock 
 			return
 		}
 
-		client.send <- ws.Message{
+		s.trySend(client, ws.Message{
 			Type:    ws.MsgTypeSync,
 			DocID:   s.docID,
 			Payload: charsBytes,
-		}
+		})
 	} else {
 		// Reconnect: Query and push only operations logged after the client's offset
 		ops, err := s.vService.GetOpsAfter(ctx, s.docID, lastSeenClock)
@@ -423,11 +424,11 @@ func (s *Session) HandleSync(ctx context.Context, client *Client, lastSeenClock 
 			}
 
 			payload, _ := json.Marshal(collabOp)
-			client.send <- ws.Message{
+			s.trySend(client, ws.Message{
 				Type:    ws.MsgTypeOp,
 				DocID:   s.docID,
 				Payload: payload,
-			}
+			})
 		}
 	}
 
@@ -436,19 +437,27 @@ func (s *Session) HandleSync(ctx context.Context, client *Client, lastSeenClock 
 		ServerClock: totalOps,
 		UserID:      client.userID,
 	})
-	client.send <- ws.Message{
+	s.trySend(client, ws.Message{
 		Type:    ws.MsgTypeSyncComplete,
 		DocID:   s.docID,
 		Payload: completePayload,
-	}
+	})
 }
 
 func (s *Session) sendSyncError(client *Client, msg string) {
 	payload, _ := json.Marshal(map[string]string{"error": msg})
-	client.send <- ws.Message{
+	s.trySend(client, ws.Message{
 		Type:    ws.MsgTypeError,
 		DocID:   s.docID,
 		Payload: payload,
+	})
+}
+
+func (s *Session) trySend(client *Client, msg ws.Message) {
+	select {
+	case client.send <- msg:
+	default:
+		slog.Warn("client send channel full; dropping message", "userID", client.userID, "docID", s.docID, "type", msg.Type)
 	}
 }
 
@@ -488,14 +497,14 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 	// the snapshot timestamp and subsequent queued operation timestamps.
 	op.CreatedAt = time.Now()
 
-	// 1. Apply operational changes locally
-	if err := s.crdtDoc.Apply(op); err != nil {
+	// 1. Validate operation type before persisting
+	if op.OpType != "insert" && op.OpType != "delete" {
+		err := fmt.Errorf("unknown operation type: %s", op.OpType)
 		span.RecordError(err)
 		return err
 	}
-	s.dirty = true
 
-	// 2. Persist the operation to PostgreSQL
+	// 2. Persist the operation to PostgreSQL before mutating in-memory / broadcasting
 	vcJSON, _ := json.Marshal(op.VectorClock)
 
 	opID := op.ID
@@ -524,17 +533,23 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 	if err != nil {
 		span.RecordError(err)
 		slog.Error("failed to persist operation in DB", "error", err, "docID", s.docID)
+		return err
 	}
 
-	// 3. Publish operation to Redis Pub/Sub channel for multi-instance fan-out
+	// 3. Apply operational changes locally
+	if err := s.crdtDoc.Apply(op); err != nil {
+		span.RecordError(err)
+		return err
+	}
+	s.dirty = true
+
+	// 4. Publish operation to Redis Pub/Sub channel synchronously to preserve per-session ordering
 	if s.pubSub != nil {
-		go func() {
-			pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if err := s.pubSub.PublishOp(pubCtx, s.docID, op); err != nil {
-				slog.Error("failed to publish operation to Redis Pub/Sub", "error", err, "docID", s.docID)
-			}
-		}()
+		pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := s.pubSub.PublishOp(pubCtx, s.docID, op); err != nil {
+			slog.Error("failed to publish operation to Redis Pub/Sub", "error", err, "docID", s.docID)
+		}
+		cancel()
 	}
 
 	// 4. Take a snapshot every 100 operations to optimize replay load times

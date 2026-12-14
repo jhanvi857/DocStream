@@ -233,6 +233,31 @@ func TestWebSocket_Collaboration(t *testing.T) {
 	if gotText != "a" {
 		t.Errorf("expected session text %q, got %q", "a", gotText)
 	}
+
+	// Verify op.UserID cannot be spoofed by client
+	spoofedOp := crdt.Op{
+		ID:      "op-spoof",
+		DocID:   "doc1",
+		UserID:  "victim-user-id",
+		OpType:  "insert",
+		CharID:  "user-c1:2",
+		Char:    "b",
+		AfterID: "user-c1:1",
+	}
+	spoofBytes, _ := json.Marshal(spoofedOp)
+	spoofMsg, _ := json.Marshal(ws.Message{
+		Type:    ws.MsgTypeOp,
+		DocID:   "doc1",
+		Payload: spoofBytes,
+	})
+	if err := c1.Write(ctx, websocket.MessageText, spoofMsg); err != nil {
+		t.Fatalf("Client 1 spoofed op write failed: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	lastOp := mockVService.ops[len(mockVService.ops)-1]
+	if lastOp.UserID != "user-c1" {
+		t.Errorf("expected server to overwrite spoofed UserID with user-c1, got %q", lastOp.UserID)
+	}
 }
 
 func TestPresence_NoGuestOnAuth(t *testing.T) {
@@ -309,6 +334,10 @@ func TestPresence_PostHandshakeAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to generate access token: %v", err)
 	}
+	observerTokens, err := tokenManager.GeneratePair("user-observer", "observer@test.com")
+	if err != nil {
+		t.Fatalf("failed to generate observer token: %v", err)
+	}
 
 	mockVService := &mockVersionService{
 		ops:      make([]*version.Op, 0),
@@ -334,7 +363,7 @@ func TestPresence_PostHandshakeAuth(t *testing.T) {
 	defer c1.Close(websocket.StatusGoingAway, "")
 
 	// Connect Observer Client 2 WITH token to monitor presence events
-	tokenURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc-presence-2?token=" + tokens.AccessToken
+	tokenURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc-presence-2?token=" + observerTokens.AccessToken
 	c2, _, err := websocket.Dial(ctx, tokenURL, nil)
 	if err != nil {
 		t.Fatalf("Client 2 dial with token failed: %v", err)

@@ -142,9 +142,12 @@ func (r *postgresRepository) GetLatestSnapshot(ctx context.Context, docID string
 
 func (r *postgresRepository) SaveSnapshot(ctx context.Context, docID string, content json.RawMessage, version int) error {
 	query := `UPDATE documents SET content = $1, snapshot_version = $2, snapshot_at = $3, updated_at = $3 WHERE id = $4`
-	_, err := r.pool.Exec(ctx, query, content, version, time.Now(), docID)
+	tag, err := r.pool.Exec(ctx, query, content, version, time.Now(), docID)
 	if err != nil {
 		return fmt.Errorf("failed to save snapshot: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("document not found")
 	}
 	return nil
 }

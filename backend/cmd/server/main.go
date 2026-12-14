@@ -146,7 +146,7 @@ func main() {
 	typeaheadHandler := typeahead.NewHandler(typeaheadService, docService, hub)
 
 	// Initialize rate limiter (100 requests per 1 minute)
-	rateLimiter := pkgMiddleware.NewRateLimiter(100, 1*time.Minute)
+	rateLimiter := pkgMiddleware.NewRateLimiter(100, 1*time.Minute, cfg.TrustedProxies...)
 
 	// Initialize router
 	r := chi.NewRouter()
@@ -174,13 +174,15 @@ func main() {
 		redisStatus := "ok"
 
 		if dbPingErr != nil {
+			slog.Error("health check database ping failed", "error", dbPingErr)
 			status = "unhealthy"
-			dbStatus = dbPingErr.Error()
+			dbStatus = "unavailable"
 			statusCode = http.StatusInternalServerError
 		}
 		if redisPingErr != nil {
+			slog.Error("health check redis ping failed", "error", redisPingErr)
 			status = "unhealthy"
-			redisStatus = redisPingErr.Error()
+			redisStatus = "unavailable"
 			statusCode = http.StatusInternalServerError
 		}
 
@@ -253,6 +255,10 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("server forced to shutdown", "error", err)
 	}
+
+	// Shut down WebSocket Hub and active sessions
+	slog.Info("shutting down websocket hub...")
+	hub.Shutdown()
 
 	// Close typeahead service to flush WAL/snapshot to disk
 	slog.Info("closing typeahead service...")
