@@ -24,7 +24,6 @@ type Service interface {
 	VerifyPermission(ctx context.Context, docID string, userID string, minRole Role) (bool, error)
 	GetRole(ctx context.Context, docID string, userID string) (Role, error)
 	UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role, userID string) error
-	GetCollaborators(ctx context.Context, id string, userID string) ([]*Collaborator, error)
 	History(ctx context.Context, docID string, userID string, from int, limit int) ([]*HistoryOp, error)
 	HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error)
 }
@@ -125,44 +124,7 @@ func (s *service) GetByID(ctx context.Context, id string, userID string) (*Docum
 }
 
 func (s *service) List(ctx context.Context, userID string) ([]*Document, error) {
-	docs, err := s.docRepo.ListByUserID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, doc := range docs {
-		role, _ := s.GetRole(ctx, doc.ID, userID)
-		doc.UserRole = string(role)
-
-		// Reconstruct the latest document content by loading the snapshot and replaying ops
-		content, ops, versionNum, err := s.vService.LoadDocumentState(ctx, doc.ID)
-		if err == nil {
-			crdtDoc, err := crdt.FromJSON(content)
-			if err == nil {
-				for _, op := range ops {
-					collabOp := crdt.Op{
-						ID:        op.ID,
-						DocID:     op.DocID,
-						UserID:    op.UserID,
-						OpType:    op.OpType,
-						CharID:    op.CharID,
-						Char:      op.Char,
-						AfterID:   op.AfterID,
-						IsDeleted: op.IsDeleted,
-						CreatedAt: op.CreatedAt,
-					}
-					_ = crdtDoc.Apply(collabOp)
-				}
-				reconstructedBytes, err := crdtDoc.ToJSON()
-				if err == nil {
-					doc.Content = reconstructedBytes
-					doc.SnapshotVersion = versionNum
-				}
-			}
-		}
-	}
-
-	return docs, nil
+	return s.docRepo.ListByUserID(ctx, userID)
 }
 
 func (s *service) UpdateTitle(ctx context.Context, id string, title string, userID string) error {
@@ -209,18 +171,9 @@ func (s *service) Share(ctx context.Context, id string, colEmail string, role Ro
 	targetUser, err := s.userRepo.GetByEmail(ctx, colEmail)
 	if err != nil {
 		if err.Error() == "user not found" {
-			targetUser = &user.User{
-				ID:           uuid.New().String(),
-				Email:        colEmail,
-				PasswordHash: "", // Empty string represents a stub user
-				CreatedAt:    time.Now(),
-			}
-			if createErr := s.userRepo.Create(ctx, targetUser); createErr != nil {
-				return fmt.Errorf("failed to create stub user for invitation: %w", createErr)
-			}
-		} else {
-			return fmt.Errorf("user lookup failed: %w", err)
+			return errors.New("user not found: collaborator must register first")
 		}
+		return fmt.Errorf("user lookup failed: %w", err)
 	}
 
 	if err := s.docRepo.AddPermission(ctx, id, targetUser.ID, role); err != nil {
@@ -232,18 +185,6 @@ func (s *service) Share(ctx context.Context, id string, colEmail string, role Ro
 	}
 
 	return nil
-}
-
-func (s *service) GetCollaborators(ctx context.Context, id string, userID string) ([]*Collaborator, error) {
-	hasAccess, err := s.VerifyPermission(ctx, id, userID, RoleViewer)
-	if err != nil {
-		return nil, err
-	}
-	if !hasAccess {
-		return nil, errors.New("forbidden: insufficient permission")
-	}
-
-	return s.docRepo.GetCollaborators(ctx, id)
 }
 
 func (s *service) HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error) {

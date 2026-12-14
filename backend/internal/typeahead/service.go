@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"docstream/pkg/persistence"
@@ -28,11 +27,10 @@ type DocMentionTrie struct {
 
 // Service manages the global titles Trie and document-specific mention Tries.
 type Service struct {
-	titlesTrie   *trie.Trie
-	titlesPM     *persistence.PersistenceManager
-	loader       CollaboratorLoader
-	dataDir      string
-	failedWrites int64
+	titlesTrie *trie.Trie
+	titlesPM   *persistence.PersistenceManager
+	loader     CollaboratorLoader
+	dataDir    string
 
 	mentionsMu sync.RWMutex
 	mentions   map[string]*DocMentionTrie
@@ -73,11 +71,6 @@ func NewService(dataDir string, loader CollaboratorLoader) (*Service, error) {
 	go s.runJanitor(10 * time.Minute)
 
 	return s, nil
-}
-
-// GetFailedWrites returns the count of failed async persist writes.
-func (s *Service) GetFailedWrites() int64 {
-	return atomic.LoadInt64(&s.failedWrites)
 }
 
 // runJanitor periodic clean up of inactive tries to save memory.
@@ -173,7 +166,6 @@ func (s *Service) runAsync(opName string, fn func() error) {
 			"operation", opName,
 			"error", err,
 		)
-		atomic.AddInt64(&s.failedWrites, 1)
 	}()
 }
 

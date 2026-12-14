@@ -122,25 +122,3 @@ func (rps *RedisPubSub) RemovePresence(ctx context.Context, docID, connID string
 	return rps.client.HDel(ctx, hashKey, connID).Err()
 }
 
-// GetActivePresence returns all active presence records for a document from Redis.
-func (rps *RedisPubSub) GetActivePresence(ctx context.Context, docID string) ([]PresenceEntry, error) {
-	if rps == nil || rps.client == nil {
-		return nil, nil
-	}
-
-	hashKey := fmt.Sprintf("doc:%s:presence", docID)
-	valMap, err := rps.client.HGetAll(ctx, hashKey).Result()
-	if err != nil {
-		return nil, err
-	}
-
-	entries := make([]PresenceEntry, 0, len(valMap))
-	for _, val := range valMap {
-		var entry PresenceEntry
-		if err := json.Unmarshal([]byte(val), &entry); err == nil {
-			entries = append(entries, entry)
-		}
-	}
-	return entries, nil
-}
-

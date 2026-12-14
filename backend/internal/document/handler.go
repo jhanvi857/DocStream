@@ -3,6 +3,7 @@ package document
 import (
 	"encoding/json"
 	"net/http"
+	"net/mail"
 	"strconv"
 	"strings"
 
@@ -75,7 +76,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	doc, err := h.docService.Create(r.Context(), req.Title, userID)
 	if err != nil {
-		pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+		if strings.Contains(err.Error(), "cannot be empty") {
+			pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
 	}
 
@@ -132,10 +137,18 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	err := h.docService.UpdateTitle(r.Context(), id, req.Title, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
-			pkgErrors.NewForbiddenError(err.Error()).WriteJSON(w)
+			pkgErrors.NewForbiddenError("forbidden: insufficient permission").WriteJSON(w)
 			return
 		}
-		pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+		if strings.Contains(err.Error(), "not found") {
+			pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
+			return
+		}
+		if strings.Contains(err.Error(), "cannot be empty") {
+			pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
 	}
 
@@ -161,10 +174,14 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	err := h.docService.Delete(r.Context(), id, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
-			pkgErrors.NewForbiddenError(err.Error()).WriteJSON(w)
+			pkgErrors.NewForbiddenError("forbidden: insufficient permission").WriteJSON(w)
 			return
 		}
-		pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+		if strings.Contains(err.Error(), "not found") {
+			pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
 	}
 
@@ -193,22 +210,37 @@ func (h *Handler) Share(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := mail.ParseAddress(strings.TrimSpace(req.Email)); err != nil {
+		pkgErrors.NewValidationError("valid email is required").WriteJSON(w)
+		return
+	}
 	if req.Role != RoleEditor && req.Role != RoleViewer {
 		pkgErrors.NewValidationError("role must be 'editor' or 'viewer'").WriteJSON(w)
 		return
 	}
 
-	err := h.docService.Share(r.Context(), id, req.Email, req.Role, userID)
+	err := h.docService.Share(r.Context(), id, strings.TrimSpace(req.Email), req.Role, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
-			pkgErrors.NewForbiddenError(err.Error()).WriteJSON(w)
+			pkgErrors.NewForbiddenError("forbidden: insufficient permission").WriteJSON(w)
+			return
+		}
+		if strings.Contains(err.Error(), "user not found") {
+			// Return generic 200 OK to prevent email enumeration.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "If an account exists for that email, access has been granted."})
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
-			pkgErrors.NewNotFoundError(err.Error()).WriteJSON(w)
+			pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
 			return
 		}
-		pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+		if strings.Contains(err.Error(), "cannot assign owner") {
+			pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
 	}
 
@@ -240,10 +272,14 @@ func (h *Handler) SharePublic(w http.ResponseWriter, r *http.Request) {
 	err := h.docService.UpdatePublicSharing(r.Context(), id, req.Enabled, req.Role, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
-			pkgErrors.NewForbiddenError(err.Error()).WriteJSON(w)
+			pkgErrors.NewForbiddenError("forbidden: only the owner can configure public sharing").WriteJSON(w)
 			return
 		}
-		pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+		if strings.Contains(err.Error(), "invalid public sharing role") {
+			pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
 	}
 
@@ -273,6 +309,9 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 	}
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
 		if val, err := strconv.Atoi(limitStr); err == nil && val > 0 {
+			if val > 500 {
+				val = 500
+			}
 			limit = val
 		}
 	}

@@ -79,7 +79,7 @@ func (r *postgresRepository) GetByID(ctx context.Context, id string) (*Document,
 
 func (r *postgresRepository) ListByUserID(ctx context.Context, userID string) ([]*Document, error) {
 	query := `
-		SELECT d.id, d.title, d.content, d.owner_id, d.snapshot_version, d.public_sharing_enabled, d.public_sharing_role, d.created_at, d.updated_at
+		SELECT d.id, d.title, d.content, d.owner_id, d.snapshot_version, d.public_sharing_enabled, d.public_sharing_role, dp.role, d.created_at, d.updated_at
 		FROM documents d
 		JOIN document_permissions dp ON d.id = dp.doc_id
 		WHERE dp.user_id = $1
@@ -93,7 +93,7 @@ func (r *postgresRepository) ListByUserID(ctx context.Context, userID string) ([
 	docs := make([]*Document, 0)
 	for rows.Next() {
 		var doc Document
-		err := rows.Scan(&doc.ID, &doc.Title, &doc.Content, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.CreatedAt, &doc.UpdatedAt)
+		err := rows.Scan(&doc.ID, &doc.Title, &doc.Content, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.UserRole, &doc.CreatedAt, &doc.UpdatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan document: %w", err)
 		}
@@ -104,27 +104,36 @@ func (r *postgresRepository) ListByUserID(ctx context.Context, userID string) ([
 
 func (r *postgresRepository) UpdateTitle(ctx context.Context, id string, title string) error {
 	query := `UPDATE documents SET title = $1, updated_at = $2 WHERE id = $3`
-	_, err := r.pool.Exec(ctx, query, title, time.Now(), id)
+	tag, err := r.pool.Exec(ctx, query, title, time.Now(), id)
 	if err != nil {
 		return fmt.Errorf("failed to update document title: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("document not found")
 	}
 	return nil
 }
 
 func (r *postgresRepository) UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role) error {
 	query := `UPDATE documents SET public_sharing_enabled = $1, public_sharing_role = $2, updated_at = $3 WHERE id = $4`
-	_, err := r.pool.Exec(ctx, query, enabled, string(role), time.Now(), id)
+	tag, err := r.pool.Exec(ctx, query, enabled, string(role), time.Now(), id)
 	if err != nil {
 		return fmt.Errorf("failed to update public sharing: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("document not found")
 	}
 	return nil
 }
 
 func (r *postgresRepository) Delete(ctx context.Context, id string) error {
 	query := `DELETE FROM documents WHERE id = $1`
-	_, err := r.pool.Exec(ctx, query, id)
+	tag, err := r.pool.Exec(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("failed to delete document: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("document not found")
 	}
 	return nil
 }

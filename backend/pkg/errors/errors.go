@@ -73,7 +73,3 @@ func NewInternalError(msg string) *AppError {
 	slog.Error("Internal server error", "error", msg)
 	return NewAppError(http.StatusInternalServerError, ErrCodeInternal, "An internal server error occurred")
 }
-
-func NewBadRequestError(msg string) *AppError {
-	return NewAppError(http.StatusBadRequest, ErrCodeBadRequest, msg)
-}

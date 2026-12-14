@@ -12,7 +12,6 @@ const (
 	MsgTypePresence     MessageType = "presence"
 	MsgTypeSync         MessageType = "sync"
 	MsgTypeSyncComplete MessageType = "sync_complete"
-	MsgTypeAck          MessageType = "ack"
 	MsgTypeError        MessageType = "error"
 	MsgTypeAuth         MessageType = "auth"
 )

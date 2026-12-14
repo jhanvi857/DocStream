@@ -46,8 +46,8 @@ export default function ShareModal({ document: doc, onClose, onUpdateDocument }:
     setSuccessMessage("");
 
     try {
-      await shareDocument(doc.id, inviteEmail.trim(), inviteRole);
-      setSuccessMessage(`Successfully shared document with ${inviteEmail.trim()}!`);
+      const res = await shareDocument(doc.id, inviteEmail.trim(), inviteRole);
+      setSuccessMessage(res.message || `If an account exists for ${inviteEmail.trim()}, access has been granted.`);
       setInviteEmail("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to invite collaborator";
