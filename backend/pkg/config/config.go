@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -15,12 +16,14 @@ type Config struct {
 	JWTSecret        string
 	JWTRefreshSecret string
 	AllowedOrigin    string
+	TrustedProxies   []string
 	OtelEndpoint     string
 	ServiceName      string
 }
 
 func Load() (*Config, error) {
-	_ = godotenv.Overload()
+	// Load .env only if variables are not already set in the environment.
+	_ = godotenv.Load()
 
 	port := getEnv("PORT", "8080")
 	env := getEnv("ENV", "development")
@@ -29,6 +32,13 @@ func Load() (*Config, error) {
 	jwtSec := os.Getenv("JWT_SECRET")
 	jwtRefSec := os.Getenv("JWT_REFRESH_SECRET")
 	allowedOrigin := getEnv("ALLOWED_ORIGIN", "*")
+	trustedProxiesRaw := getEnv("TRUSTED_PROXIES", "")
+	var trustedProxies []string
+	for _, p := range strings.Split(trustedProxiesRaw, ",") {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			trustedProxies = append(trustedProxies, trimmed)
+		}
+	}
 	otelEndpoint := getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	serviceName := getEnv("OTEL_SERVICE_NAME", "docstream")
 
@@ -51,6 +61,7 @@ func Load() (*Config, error) {
 		JWTSecret:        jwtSec,
 		JWTRefreshSecret: jwtRefSec,
 		AllowedOrigin:    allowedOrigin,
+		TrustedProxies:   trustedProxies,
 		OtelEndpoint:     otelEndpoint,
 		ServiceName:      serviceName,
 	}, nil

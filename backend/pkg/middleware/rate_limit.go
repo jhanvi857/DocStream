@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,21 +15,42 @@ type ipLimiter struct {
 	lastRefill time.Time
 }
 
-// token bucket rate limiters per client IP.
+// RateLimiter implements token bucket rate limiters per client IP.
 type RateLimiter struct {
-	mu         sync.Mutex
-	limiters   map[string]*ipLimiter
-	capacity   float64
-	refillRate float64
+	mu             sync.Mutex
+	limiters       map[string]*ipLimiter
+	capacity       float64
+	refillRate     float64
+	trustedProxies []*net.IPNet
 }
 
-func NewRateLimiter(rateLimit int, window time.Duration) *RateLimiter {
+func NewRateLimiter(rateLimit int, window time.Duration, trustedProxies ...string) *RateLimiter {
 	capacity := float64(rateLimit)
 	refillRate := capacity / window.Seconds()
+	var parsed []*net.IPNet
+	for _, entry := range trustedProxies {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, ipNet, err := net.ParseCIDR(entry); err == nil {
+				parsed = append(parsed, ipNet)
+			}
+		} else if ip := net.ParseIP(entry); ip != nil {
+			bits := 32
+			if ip.To4() == nil {
+				bits = 128
+			}
+			parsed = append(parsed, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+
 	rl := &RateLimiter{
-		limiters:   make(map[string]*ipLimiter),
-		capacity:   capacity,
-		refillRate: refillRate,
+		limiters:       make(map[string]*ipLimiter),
+		capacity:       capacity,
+		refillRate:     refillRate,
+		trustedProxies: parsed,
 	}
 
 	// Start background cleanup routine to prevent memory leak
@@ -54,7 +76,7 @@ func (rl *RateLimiter) cleanupLoop() {
 // Middleware returns an HTTP handler wrapping the next handler in rate limiting.
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := getIP(r)
+		ip := rl.getIP(r)
 
 		rl.mu.Lock()
 		limiter, exists := rl.limiters[ip]
@@ -89,14 +111,39 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func getIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+func (rl *RateLimiter) isTrustedProxy(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
 	}
-	ip := r.RemoteAddr
-	if idx := strings.LastIndex(ip, ":"); idx != -1 {
-		ip = ip[:idx]
+	for _, netRange := range rl.trustedProxies {
+		if netRange.Contains(ip) {
+			return true
+		}
 	}
-	return ip
+	return false
+}
+
+func (rl *RateLimiter) getIP(r *http.Request) string {
+	remoteIP := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		remoteIP = host
+	}
+
+	if len(rl.trustedProxies) > 0 && rl.isTrustedProxy(remoteIP) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			// Walk right-to-left to find the first non-trusted-proxy IP.
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if candidate != "" && !rl.isTrustedProxy(candidate) {
+					return candidate
+				}
+			}
+			if first := strings.TrimSpace(parts[0]); first != "" {
+				return first
+			}
+		}
+	}
+	return remoteIP
 }

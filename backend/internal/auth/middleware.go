@@ -56,15 +56,14 @@ func OptionalAuthMiddleware(tm *TokenManager) func(http.Handler) http.Handler {
 
 			parts := strings.Split(authHeader, " ")
 			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-				next.ServeHTTP(w, r)
+				pkgErrors.NewUnauthorizedError("invalid authorization header format").WriteJSON(w)
 				return
 			}
 
 			tokenStr := parts[1]
 			claims, err := tm.ValidateAccessToken(tokenStr)
 			if err != nil {
-				// Bypass invalid token so user is processed as guest instead of failing
-				next.ServeHTTP(w, r)
+				pkgErrors.NewUnauthorizedError("invalid or expired access token").WriteJSON(w)
 				return
 			}
 

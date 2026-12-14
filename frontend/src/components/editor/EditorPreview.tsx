@@ -1484,32 +1484,48 @@ export default function EditorPreview({
   );
 }
 
-// sanitizeHTML sanitizes input HTML by stripping forbidden elements and attributes.
+// sanitizeHTML sanitizes input HTML using a strict tag and attribute allowlist.
 function sanitizeHTML(html: string): string {
-  if (typeof window === "undefined") return html;
+  if (typeof window === "undefined") return "";
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
 
-  const forbiddenTags = ["script", "iframe", "object", "embed", "applet", "meta", "link", "style"];
-  forbiddenTags.forEach(tag => {
-    const elements = doc.querySelectorAll(tag);
-    elements.forEach(el => el.remove());
-  });
+  const allowedTags = new Set([
+    "p", "br", "b", "strong", "i", "em", "u", "s", "strike",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "li", "blockquote", "pre", "code", "a", "span", "div",
+  ]);
+  const allowedAttrs = new Set(["href", "class"]);
 
-  const allElements = doc.querySelectorAll("*");
-  allElements.forEach(el => {
-    // Remove attributes starting with 'on' (event handlers)
+  const allElements = Array.from(doc.body.querySelectorAll("*"));
+  for (const el of allElements) {
+    const tag = el.tagName.toLowerCase();
+    if (!allowedTags.has(tag)) {
+      el.remove();
+      continue;
+    }
+
     for (let i = el.attributes.length - 1; i >= 0; i--) {
       const attr = el.attributes[i];
-      if (attr.name.startsWith("on")) {
+      const attrName = attr.name.toLowerCase();
+      if (!allowedAttrs.has(attrName)) {
         el.removeAttribute(attr.name);
+        continue;
       }
-      // Remove javascript: hrefs/srcs
-      if ((attr.name === "href" || attr.name === "src") && attr.value.trim().toLowerCase().startsWith("javascript:")) {
-        el.removeAttribute(attr.name);
+      if (attrName === "href") {
+        const val = attr.value.trim().toLowerCase();
+        const isSafeHref =
+          val.startsWith("http://") ||
+          val.startsWith("https://") ||
+          val.startsWith("mailto:") ||
+          val.startsWith("/") ||
+          val.startsWith("#");
+        if (!isSafeHref) {
+          el.removeAttribute(attr.name);
+        }
       }
     }
-  });
+  }
 
   return doc.body.innerHTML;
 }
