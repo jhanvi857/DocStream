@@ -1,5 +1,7 @@
 # DocStream - Real-Time Collaborative Document Editor
 
+[![CI](https://github.com/jhanvi857/DocStream/actions/workflows/ci.yml/badge.svg)](https://github.com/jhanvi857/DocStream/actions/workflows/ci.yml)
+
 DocStream is a production-ready, highly scalable collaborative document editor backend (similar to Google Docs) built in **Go**, designed to synchronize concurrent edits in conflict-free real-time across multiple instances.
 
 ---
@@ -147,9 +149,9 @@ To scale beyond a single server instance, DocStream synchronizes nodes using Red
 
 ## Presence & Cursor Tracking
 
-DocStream tracks collaborative session states strictly in-memory:
+DocStream tracks active cursor positions in-memory and records session presence in Redis (`doc:{docID}:presence` hash with a 60s TTL) alongside real-time WebSocket broadcasts:
 - **Cursors**: Client positions are updated in-memory via `MsgTypeCursor` socket messages and fanned out to peer connections.
-- **Presence**: Client join/leave actions trigger `MsgTypePresence` broadcasts.
+- **Presence**: Client join/leave actions trigger `MsgTypePresence` broadcasts and update the Redis presence hash.
 - **Deterministic Color Assignment**: To prevent sharing color state, each user is assigned a deterministic CSS color by hashing their `userID` and index-mapping it to a curated color palette:
   ```go
   func GetDeterministicColor(userID string) string {
@@ -207,7 +209,6 @@ DocStream runs two completely independent Trie + PersistenceManager pairs with d
 All typeahead mutation hooks (such as indexing new titles on creation or registering selections) are executed asynchronously in background goroutines:
 * Wraps insertions in a bounded retry loop (3 attempts with exponential backoff).
 * Logs warnings on intermediate failures and errors on permanent failures.
-* Increments a thread-safe atomic counter `failedWrites` for observability.
 
 ---
 
@@ -218,7 +219,7 @@ All typeahead mutation hooks (such as indexing new titles on creation or registe
 - **Cross-Site WebSocket Hijacking (CSWSH) Protection**: Enforces origin checks during WebSocket handshakes against the configured `AllowedOrigin` using `websocket.AcceptOptions{OriginPatterns}`. Bypassing checks via `InsecureSkipVerify` is disabled.
 - **Information Disclosure Prevention (CWE-209)**: Exposing raw SQL or internal database connection details via response payloads is blocked. Generic error responses are written to consumers, while detailed stack traces are securely written to the server's structured JSON logs (`slog.Error`).
 - **Request ID Tracking**: Chi injects a unique correlation ID (`X-Request-Id`) into request and response headers.
-- **Graceful Shutdown**: Catches termination signals (`SIGINT`, `SIGTERM`), halts the HTTP listener, drains active connection pumps, flushes Postgres connection pools, and closes Redis clients.
+- **Graceful Shutdown**: Catches termination signals (`SIGINT`, `SIGTERM`), halts the HTTP listener, stops the WebSocket `Hub`, flushes the typeahead WAL/snapshot to disk, and closes Postgres pools and Redis clients.
 
 ---
 
