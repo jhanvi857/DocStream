@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"docstream/internal/document"
@@ -21,6 +22,7 @@ const (
 // Client represents a connected user session on a specific document.
 type Client struct {
 	id            string
+	mu            sync.RWMutex
 	userID        string
 	docID         string
 	conn          *websocket.Conn
@@ -29,6 +31,24 @@ type Client struct {
 	role          document.Role
 	isPendingAuth bool
 	isGuest       bool
+}
+
+func (c *Client) UserID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.userID
+}
+
+func (c *Client) Role() document.Role {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.role
+}
+
+func (c *Client) IsPendingAuth() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.isPendingAuth
 }
 
 func NewClient(userID, docID string, role document.Role, isPendingAuth bool, conn *websocket.Conn, hub *Hub) *Client {
@@ -64,16 +84,16 @@ func (c *Client) ReadPump(ctx context.Context) {
 			if err != nil {
 				if websocket.CloseStatus(err) == websocket.StatusNormalClosure ||
 					websocket.CloseStatus(err) == websocket.StatusGoingAway {
-					slog.Debug("websocket connection closed normally", "userID", c.userID, "docID", c.docID)
+					slog.Debug("websocket connection closed normally", "userID", c.UserID(), "docID", c.docID)
 				} else {
-					slog.Error("websocket read error", "error", err, "userID", c.userID, "docID", c.docID)
+					slog.Error("websocket read error", "error", err, "userID", c.UserID(), "docID", c.docID)
 				}
 				return
 			}
 
 			var msg ws.Message
 			if err := json.Unmarshal(payload, &msg); err != nil {
-				slog.Error("websocket JSON unmarshal error", "error", err, "userID", c.userID)
+				slog.Error("websocket JSON unmarshal error", "error", err, "userID", c.UserID())
 				continue
 			}
 
@@ -122,7 +142,7 @@ func (c *Client) WritePump(ctx context.Context) {
 			err = c.conn.Write(writeCtx, websocket.MessageText, payload)
 			cancel()
 			if err != nil {
-				slog.Error("websocket write error", "error", err, "userID", c.userID)
+				slog.Error("websocket write error", "error", err, "userID", c.UserID())
 				return
 			}
 
@@ -131,7 +151,7 @@ func (c *Client) WritePump(ctx context.Context) {
 			err := c.conn.Ping(writeCtx)
 			cancel()
 			if err != nil {
-				slog.Error("websocket ping error", "error", err, "userID", c.userID)
+				slog.Error("websocket ping error", "error", err, "userID", c.UserID())
 				return
 			}
 		}

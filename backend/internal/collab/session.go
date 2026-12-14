@@ -169,11 +169,12 @@ func (s *Session) Join(client *Client) {
 
 	// Send presence of all existing authenticated clients to the joining client
 	for existingClient := range s.clients {
-		if existingClient.userID != client.userID && !existingClient.isPendingAuth {
-			color := GetDeterministicColor(existingClient.userID)
+		existingUID := existingClient.UserID()
+		if existingUID != client.UserID() && !existingClient.IsPendingAuth() {
+			color := GetDeterministicColor(existingUID)
 			payload, _ := json.Marshal(ws.PresencePayload{
-				UserID:   existingClient.userID,
-				UserName: existingClient.userID,
+				UserID:   existingUID,
+				UserName: existingUID,
 				Color:    color,
 				Action:   "join",
 			})
@@ -184,8 +185,8 @@ func (s *Session) Join(client *Client) {
 			})
 		}
 	}
-	isPending := client.isPendingAuth
-	userID := client.userID
+	isPending := client.IsPendingAuth()
+	userID := client.UserID()
 	s.mu.Unlock()
 
 	// Only publish/broadcast JOIN presence if authentication is resolved
@@ -212,14 +213,14 @@ func (s *Session) Join(client *Client) {
 
 // AuthenticateClient resolves pending/guest client identity post-handshake, reconciles guest presence, and announces the authenticated identity.
 func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUserID string, role document.Role) {
-	s.mu.Lock()
+	client.mu.Lock()
 	oldUserID := client.userID
 	wasPending := client.isPendingAuth
 	client.userID = newUserID
 	client.role = role
 	client.isPendingAuth = false
 	client.isGuest = false
-	s.mu.Unlock()
+	client.mu.Unlock()
 
 	// Server-side Reconciliation Step:
 	// If a guest-prefixed identity was previously recorded in Redis presence set for this connection ID, delete it
@@ -271,14 +272,14 @@ func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUse
 
 // ConfirmGuest finalizes a guest identity for clients joining public documents without a token.
 func (s *Session) ConfirmGuest(ctx context.Context, client *Client) {
-	s.mu.Lock()
+	client.mu.Lock()
 	if !client.isPendingAuth {
-		s.mu.Unlock()
+		client.mu.Unlock()
 		return
 	}
 	client.isPendingAuth = false
 	userID := client.userID
-	s.mu.Unlock()
+	client.mu.Unlock()
 
 	color := GetDeterministicColor(userID)
 	if s.pubSub != nil {
@@ -302,13 +303,13 @@ func (s *Session) ConfirmGuest(ctx context.Context, client *Client) {
 // removes a client, purges in-memory cursor, and broadcasts a leave presence event.
 func (s *Session) Leave(client *Client) {
 	s.mu.Lock()
-	wasPending := client.isPendingAuth
-	userID := client.userID
+	wasPending := client.IsPendingAuth()
+	userID := client.UserID()
 	if _, ok := s.clients[client]; ok {
 		delete(s.clients, client)
 		delete(s.cursors, client.id)
 		close(client.send)
-		slog.Info("client left session", "userID", client.userID, "docID", s.docID)
+		slog.Info("client left session", "userID", userID, "docID", s.docID)
 	}
 	s.mu.Unlock()
 

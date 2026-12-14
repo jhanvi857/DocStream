@@ -127,7 +127,7 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 		}
 
 	case ws.MsgTypeOp:
-		if hm.client.isPendingAuth {
+		if hm.client.IsPendingAuth() {
 			session.ConfirmGuest(hm.ctx, hm.client)
 		}
 		var op crdt.Op
@@ -136,13 +136,15 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 			return
 		}
 
-		if hm.client.role != document.RoleEditor && hm.client.role != document.RoleOwner {
-			slog.Warn("discarding operation from read-only client", "userID", hm.client.userID, "docID", session.docID, "role", hm.client.role)
+		clientRole := hm.client.Role()
+		clientUserID := hm.client.UserID()
+		if clientRole != document.RoleEditor && clientRole != document.RoleOwner {
+			slog.Warn("discarding operation from read-only client", "userID", clientUserID, "docID", session.docID, "role", clientRole)
 			return
 		}
 
 		// Enforce authenticated identity and session document ID server-side.
-		op.UserID = hm.client.userID
+		op.UserID = clientUserID
 		op.DocID = session.docID
 
 		if err := session.ApplyOp(hm.ctx, op, hm.client); err != nil {
@@ -151,7 +153,7 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 		}
 
 	case ws.MsgTypeCursor:
-		if hm.client.isPendingAuth {
+		if hm.client.IsPendingAuth() {
 			session.ConfirmGuest(hm.ctx, hm.client)
 		}
 		var payload ws.CursorPayload
@@ -162,7 +164,7 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 		session.HandleCursor(hm.ctx, hm.client, payload.Position)
 
 	case ws.MsgTypeSync:
-		if hm.client.isPendingAuth {
+		if hm.client.IsPendingAuth() {
 			session.ConfirmGuest(hm.ctx, hm.client)
 		}
 		var payload ws.SyncPayload

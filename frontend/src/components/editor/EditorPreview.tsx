@@ -125,7 +125,7 @@ export default function EditorPreview({
       if (op.opType === "insert" && !op.char) continue;
 
       const date = new Date(op.createdAt);
-      const timestamp = isNaN(date.getTime()) ? Date.now() : date.getTime();
+      const timestamp = isNaN(date.getTime()) ? 0 : date.getTime();
       const opTime = isNaN(date.getTime())
         ? "Recently"
         : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

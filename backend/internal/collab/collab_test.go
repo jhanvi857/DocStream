@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,27 +21,45 @@ import (
 
 // mockVersionService implements version.Service in-memory for testing
 type mockVersionService struct {
+	mu       sync.Mutex
 	ops      []*version.Op
 	snapshot []byte
 	version  int
 }
 
 func (m *mockVersionService) PersistOp(ctx context.Context, op *version.Op) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.ops = append(m.ops, op)
 	return false, nil
 }
 
+func (m *mockVersionService) LastOp() *version.Op {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.ops) == 0 {
+		return nil
+	}
+	return m.ops[len(m.ops)-1]
+}
+
 func (m *mockVersionService) LoadDocumentState(ctx context.Context, docID string) (json.RawMessage, []*version.Op, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.snapshot, m.ops, m.version, nil
 }
 
 func (m *mockVersionService) SaveSnapshot(ctx context.Context, docID string, content json.RawMessage, version int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.snapshot = content
 	m.version = version
 	return nil
 }
 
 func (m *mockVersionService) GetOpsAfter(ctx context.Context, docID string, offset int) ([]*version.Op, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if offset >= len(m.ops) {
 		return []*version.Op{}, nil
 	}
@@ -48,6 +67,8 @@ func (m *mockVersionService) GetOpsAfter(ctx context.Context, docID string, offs
 }
 
 func (m *mockVersionService) GetTotalOpsCount(ctx context.Context, docID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return len(m.ops), nil
 }
 
@@ -254,9 +275,9 @@ func TestWebSocket_Collaboration(t *testing.T) {
 		t.Fatalf("Client 1 spoofed op write failed: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	lastOp := mockVService.ops[len(mockVService.ops)-1]
-	if lastOp.UserID != "user-c1" {
-		t.Errorf("expected server to overwrite spoofed UserID with user-c1, got %q", lastOp.UserID)
+	lastOp := mockVService.LastOp()
+	if lastOp == nil || lastOp.UserID != "user-c1" {
+		t.Errorf("expected server to overwrite spoofed UserID with user-c1, got %+v", lastOp)
 	}
 }
 
