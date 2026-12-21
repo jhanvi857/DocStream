@@ -106,6 +106,11 @@ func (s *Session) StartSubscriber(ctx context.Context, rps *RedisPubSub) {
 					continue
 				}
 
+				if rmsg.Type == "style_update" {
+					s.broadcastLocalStyle(rmsg.StylePayload, nil)
+					continue
+				}
+
 				// Apply operations received from other server instances
 				if err := s.ApplyRemoteOp(subCtx, rmsg.Op); err != nil {
 					slog.Error("failed to apply remote operation", "error", err, "docID", s.docID)
@@ -113,6 +118,40 @@ func (s *Session) StartSubscriber(ctx context.Context, rps *RedisPubSub) {
 			}
 		}
 	}()
+}
+
+// BroadcastStyle relays a style_update to other local clients and publishes it to Redis.
+func (s *Session) BroadcastStyle(ctx context.Context, stylePayload json.RawMessage, sender *Client) {
+	s.broadcastLocalStyle(stylePayload, sender)
+	if s.pubSub != nil {
+		if err := s.pubSub.PublishStyle(ctx, s.docID, stylePayload); err != nil {
+			slog.Error("failed to publish style update to redis", "error", err, "docID", s.docID)
+		}
+	}
+}
+
+func (s *Session) broadcastLocalStyle(stylePayload json.RawMessage, exclude *Client) {
+	wsMsg := ws.Message{
+		Type:    ws.MsgTypeStyleUpdate,
+		DocID:   s.docID,
+		Payload: stylePayload,
+	}
+
+	s.mu.RLock()
+	clients := make([]*Client, 0, len(s.clients))
+	for c := range s.clients {
+		if c != exclude {
+			clients = append(clients, c)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range clients {
+		select {
+		case c.send <- wsMsg:
+		default:
+		}
+	}
 }
 
 // retrieve the document snapshot from Postgres and replay newer operations.

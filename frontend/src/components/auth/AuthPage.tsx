@@ -96,13 +96,13 @@ export default function AuthPage({ mode }: AuthPageProps) {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-5">
             {!isLogin && (
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-2 text-sm font-medium text-slate-700">
-                  <span>First name</span>
-                  <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 focus-within:border-crimson focus-within:bg-white focus-within:ring-2 focus-within:ring-crimson/20">
-                    <Sparkles className="h-4.5 w-4.5 text-slate-400" />
+                <label className="block space-y-1.5 text-sm font-medium text-slate-700">
+                  <span className="block">First name</span>
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                    <Sparkles className="h-4 w-4 shrink-0 text-slate-400" />
                     <input
                       type="text"
                       name="firstName"
@@ -111,10 +111,10 @@ export default function AuthPage({ mode }: AuthPageProps) {
                     />
                   </div>
                 </label>
-                <label className="space-y-2 text-sm font-medium text-slate-700">
-                  <span>Workspace name</span>
-                  <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 focus-within:border-crimson focus-within:bg-white focus-within:ring-2 focus-within:ring-crimson/20">
-                    <Sparkles className="h-4.5 w-4.5 text-slate-400" />
+                <label className="block space-y-1.5 text-sm font-medium text-slate-700">
+                  <span className="block">Workspace name</span>
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                    <Sparkles className="h-4 w-4 shrink-0 text-slate-400" />
                     <input
                       type="text"
                       name="workspace"
@@ -126,10 +126,10 @@ export default function AuthPage({ mode }: AuthPageProps) {
               </div>
             )}
 
-            <label className="space-y-2 text-sm font-medium text-slate-700">
-              <span>Email address</span>
-              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-[#fbf9f8] px-4 py-3 focus-within:border-crimson focus-within:bg-white focus-within:ring-2 focus-within:ring-crimson/20">
-                <Mail className="h-4.5 w-4.5 text-slate-400" />
+            <label className="block space-y-1.5 text-sm font-medium text-slate-700">
+              <span className="block">Email address</span>
+              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                <Mail className="h-4 w-4 shrink-0 text-slate-400" />
                 <input
                   type="email"
                   name="email"
@@ -142,10 +142,10 @@ export default function AuthPage({ mode }: AuthPageProps) {
               </div>
             </label>
 
-            <label className="space-y-2 text-sm font-medium text-slate-700">
-              <span>Password</span>
-              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-[#fbf9f8] px-4 py-3 focus-within:border-crimson focus-within:bg-white focus-within:ring-2 focus-within:ring-crimson/20">
-                <LockKeyhole className="h-4.5 w-4.5 text-slate-400" />
+            <label className="block space-y-1.5 text-sm font-medium text-slate-700">
+              <span className="block">Password</span>
+              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                <LockKeyhole className="h-4 w-4 shrink-0 text-slate-400" />
                 <input
                   type="password"
                   name="password"
@@ -161,7 +161,7 @@ export default function AuthPage({ mode }: AuthPageProps) {
             <button
               type="submit"
               disabled={loading}
-              className="group inline-flex w-full items-center justify-center gap-2 rounded-2xl mt-4 bg-crimson px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-crimson/20 transition-all hover:bg-crimson-hover hover:shadow-crimson/30 disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
+              className="group inline-flex w-full items-center justify-center gap-2 rounded-xl mt-2 bg-[#93032E] px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-[#93032E]/20 transition-all hover:bg-[#7A0226] disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
             >
               {loading ? (
                 <>

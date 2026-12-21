@@ -13,6 +13,8 @@ import (
 	"docstream/internal/auth"
 	"docstream/internal/collab"
 	"docstream/internal/document"
+	"docstream/internal/image"
+	"docstream/internal/storage"
 	"docstream/internal/typeahead"
 	"docstream/internal/user"
 	"docstream/internal/version"
@@ -144,6 +146,16 @@ func main() {
 	docHandler := document.NewHandler(docService)
 	wsHandler := collab.NewHandler(hub, docService, tokenManager, cfg.AllowedOrigin)
 	typeaheadHandler := typeahead.NewHandler(typeaheadService, docService, hub)
+	cwStore := storage.NewCloudWeaveClient(
+		cfg.CloudWeaveEndpoint,
+		cfg.CloudWeaveBucket,
+		cfg.CloudWeaveAccess,
+		cfg.CloudWeaveSecret,
+		cfg.CloudWeaveRegion,
+		"./data/cloudweave",
+	)
+	imageHandler := image.NewHandler(pgDB.Pool, docService, cwStore, cfg.ImageSigningSecret)
+	docHandler.SetImageCleaner(imageHandler)
 
 	// Initialize rate limiter (100 requests per 1 minute)
 	rateLimiter := pkgMiddleware.NewRateLimiter(100, 1*time.Minute, cfg.TrustedProxies...)
@@ -204,6 +216,8 @@ func main() {
 		r.Delete("/documents/{id}", docHandler.Delete)
 		r.Post("/documents/{id}/share", docHandler.Share)
 		r.Post("/documents/{id}/share/public", docHandler.SharePublic)
+		r.Post("/documents/{id}/images", imageHandler.Upload)
+		r.Delete("/documents/{id}/images/{imageID}", imageHandler.Delete)
 
 		// Typeahead/Autocomplete routes
 		r.Get("/suggest/titles", typeaheadHandler.SuggestTitles)
@@ -219,7 +233,11 @@ func main() {
 		r.Patch("/documents/{id}", docHandler.Update)
 		r.Get("/documents/{id}/history", docHandler.History)
 		r.Get("/documents/{id}/suggest", typeaheadHandler.SuggestWords)
+		r.Post("/documents/{id}/images/{imageID}/sign", imageHandler.Sign)
 	})
+
+	// Signed URL image retrieval (verifies HMAC-SHA256 signature & expiry)
+	r.Get("/documents/{id}/images/{imageID}", imageHandler.Get)
 
 	// WebSocket upgrade endpoint (validates token inside query parameters)
 	r.Get("/ws/document/{id}", wsHandler.ServeWS)

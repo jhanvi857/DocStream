@@ -74,10 +74,10 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
             </div>
           </div>
           <div className="flex gap-2">
-            <input 
-              readOnly 
-              value="https://docstream.io/sh/73a98x2n" 
-              className="bg-white border border-slate-200 rounded px-2 py-1.5 text-[10px] text-slate-500 font-mono w-full select-all" 
+            <input
+              readOnly
+              value="https://docstream.io/sh/73a98x2n"
+              className="bg-white border border-slate-200 rounded px-2 py-1.5 text-[10px] text-slate-500 font-mono w-full select-all"
             />
             <button className="bg-crimson text-white px-3 py-1.5 rounded hover:bg-crimson-hover font-semibold text-[10px] whitespace-nowrap">
               Copy Link
@@ -130,7 +130,7 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
             </div>
             <span className="font-extrabold text-slate-900 font-display">DocStream Demo Tour</span>
           </div>
-          <button 
+          <button
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
           >
@@ -164,9 +164,9 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
           {/* Step indicators */}
           <div className="flex gap-1.5">
             {steps.map((_, i) => (
-              <div 
-                key={i} 
-                className={`h-2 rounded-full transition-all duration-300 ${i === activeStep ? "w-6 bg-crimson" : "w-2 bg-slate-300"}`} 
+              <div
+                key={i}
+                className={`h-2 rounded-full transition-all duration-300 ${i === activeStep ? "w-6 bg-crimson" : "w-2 bg-slate-300"}`}
               />
             ))}
           </div>
@@ -183,7 +183,7 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
             {activeStep < steps.length - 1 ? (
               <button
                 onClick={() => setActiveStep(p => p + 1)}
-                className="inline-flex items-center justify-center gap-1 bg-crimson hover:bg-crimson-hover text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-md shadow-crimson/10 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 bg-[#7A2E3A] hover:bg-[#9B0A2E] text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-md shadow-crimson/10 cursor-pointer"
               >
                 <span>Next Feature</span>
                 <ChevronRight className="h-4.5 w-4.5" />

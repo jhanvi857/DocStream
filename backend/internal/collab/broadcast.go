@@ -12,10 +12,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// wrap a collab operation with the publishing server's instance ID.
+// wrap a collab operation or style update with the publishing server's instance ID.
 type RedisMessage struct {
-	SenderInstanceID string  `json:"sender_instance_id"`
-	Op               crdt.Op `json:"op"`
+	SenderInstanceID string          `json:"sender_instance_id"`
+	Type             string          `json:"type,omitempty"`
+	Op               crdt.Op         `json:"op"`
+	StylePayload     json.RawMessage `json:"style_payload,omitempty"`
 }
 
 // coordinate Redis publication and subscription channels.
@@ -46,6 +48,27 @@ func (rps *RedisPubSub) PublishOp(ctx context.Context, docID string, op crdt.Op)
 	channel := fmt.Sprintf("doc:%s", docID)
 	if err := rps.client.Publish(ctx, channel, payload).Err(); err != nil {
 		return fmt.Errorf("failed to publish to Redis: %w", err)
+	}
+
+	return nil
+}
+
+// PublishStyle broadcasts a document style update onto the Redis channel.
+func (rps *RedisPubSub) PublishStyle(ctx context.Context, docID string, stylePayload json.RawMessage) error {
+	msg := RedisMessage{
+		SenderInstanceID: rps.instanceID,
+		Type:             "style_update",
+		StylePayload:     stylePayload,
+	}
+
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("failed to marshal Redis style message: %w", err)
+	}
+
+	channel := fmt.Sprintf("doc:%s", docID)
+	if err := rps.client.Publish(ctx, channel, payload).Err(); err != nil {
+		return fmt.Errorf("failed to publish style to Redis: %w", err)
 	}
 
 	return nil

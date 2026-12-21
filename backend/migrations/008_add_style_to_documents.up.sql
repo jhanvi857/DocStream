@@ -1,0 +1,2 @@
+ALTER TABLE documents
+    ADD COLUMN IF NOT EXISTS style JSONB NOT NULL DEFAULT '{}'::jsonb;

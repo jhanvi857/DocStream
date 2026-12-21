@@ -10,6 +10,7 @@ type Document struct {
 	ID                   string          `json:"id"`
 	Title                string          `json:"title"`
 	Content              json.RawMessage `json:"content"` // JSONB payload representing CRDT elements
+	Style                json.RawMessage `json:"style"`   // JSONB payload for per-doc theme/font/width
 	OwnerID              string          `json:"owner_id"`
 	SnapshotVersion      int             `json:"snapshot_version"`
 	PublicSharingEnabled bool            `json:"public_sharing_enabled"`

@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
-import { FileText, MoreVertical, Star, Trash, Edit3, Share2, EyeOff, Globe } from "lucide-react";
+import { FileText, MoreHorizontal, Star, Trash, Edit3, Share2, EyeOff, Globe } from "lucide-react";
+import AssetImage from "../landing/AssetImage";
+import { detectCategory, pickCover } from "@/lib/genreCovers";
 
 export interface Collaborator {
   name: string;
@@ -36,7 +38,7 @@ export default function DocGrid({
   onToggleFavorite,
   onToggleShared,
   onDeleteDoc,
-  onRenameDoc
+  onRenameDoc,
 }: DocGridProps) {
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -60,97 +62,130 @@ export default function DocGrid({
   return (
     <div className="w-full select-none">
       {documents.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-20 text-center bg-slate-50 border border-dashed border-slate-200 rounded-2xl">
-          <div className="h-12 w-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 mb-4">
-            <FileText className="h-6 w-6" />
+        <div className="flex flex-col items-center justify-center py-16 text-center bg-canvas border border-dashed border-border rounded-2xl">
+          <div className="h-11 w-11 rounded-full bg-linen flex items-center justify-center text-muted mb-3">
+            <FileText className="h-5 w-5" />
           </div>
-          <h3 className="text-sm font-bold text-slate-800 mb-1">No documents found</h3>
-          <p className="text-xs text-slate-500 max-w-xs">
-            Create a new document or change your search/navigation filter to get started.
+          <h3 className="text-sm font-semibold text-ink mb-1">No documents found</h3>
+          <p className="text-xs text-muted max-w-xs">
+            Create a new document or adjust your search to get started.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {documents.map((doc) => {
             const isMenuOpen = activeMenuId === doc.id;
             const isEditing = editingId === doc.id;
+            const cover = pickCover(detectCategory(doc.title), doc.id);
 
             return (
               <div
                 key={doc.id}
                 onClick={() => !isEditing && onSelectDoc(doc.id)}
-                className={`group relative flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-xs transition-all duration-200 cursor-pointer ${
-                  doc.category === "trash" 
-                    ? "border-slate-100 hover:shadow-md opacity-75"
-                    : "border-slate-100 hover:-translate-y-1 hover:shadow-lg hover:shadow-crimson/5 hover:border-crimson/20"
+                className={`group relative flex flex-col justify-between rounded-2xl border bg-canvas p-3 shadow-xs transition-all duration-200 cursor-pointer ${
+                  doc.category === "trash"
+                    ? "border-border opacity-75 hover:shadow-md"
+                    : "border-border hover:-translate-y-1 hover:shadow-lg hover:border-terracotta/30"
                 }`}
               >
-                
-                {/* Top bar of Card */}
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-crimson-light/60 text-crimson">
-                    <FileText className="h-5 w-5" />
-                  </div>
+                {/* Cover Image */}
+                <div className="relative h-28 w-full rounded-xl overflow-hidden bg-linen mb-3">
+                  <AssetImage
+                    src={cover.src}
+                    alt={doc.title}
+                    variant={cover.variant}
+                    className="w-full h-full transition-transform duration-500 group-hover:scale-105"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink/30 via-transparent to-transparent" />
 
-                  {/* Actions (Favorites & Options) */}
-                  <div className="flex items-center gap-1">
+                  {/* Top-right Quick Actions */}
+                  <div className="absolute top-2 right-2 flex items-center gap-1">
                     {doc.category !== "trash" && (
                       <button
+                        type="button"
                         onClick={(e) => onToggleFavorite(doc.id, e)}
-                        className={`rounded-lg p-1.5 transition-colors cursor-pointer hover:bg-slate-100 ${
-                          doc.isFavorite ? "text-crimson" : "text-slate-300 hover:text-slate-400"
+                        aria-label={doc.isFavorite ? "Remove from favorites" : "Add to favorites"}
+                        title={doc.isFavorite ? "Remove from favorites" : "Add to favorites"}
+                        className={`rounded-lg p-1.5 backdrop-blur-xs shadow-xs transition-colors cursor-pointer ${
+                          doc.isFavorite
+                            ? "bg-canvas/95 text-terracotta"
+                            : "bg-canvas/85 text-ink/75 hover:bg-canvas hover:text-terracotta"
                         }`}
                       >
-                        <Star className="h-4 w-4 fill-current stroke-current" />
+                        <Star className={`h-3.5 w-3.5 ${doc.isFavorite ? "fill-current" : ""}`} />
                       </button>
                     )}
 
-                    {/* Options Dropdown */}
+                    <button
+                      type="button"
+                      onClick={(e) => onDeleteDoc(doc.id, e)}
+                      aria-label={doc.category === "trash" ? "Delete permanently" : "Move to trash"}
+                      title={doc.category === "trash" ? "Delete forever" : "Move to trash"}
+                      className="rounded-lg p-1.5 bg-canvas/85 text-ink/75 backdrop-blur-xs shadow-xs hover:bg-canvas hover:text-danger transition-colors cursor-pointer"
+                    >
+                      <Trash className="h-3.5 w-3.5" />
+                    </button>
+
                     <div className="relative">
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setActiveMenuId(isMenuOpen ? null : doc.id);
                         }}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
+                        aria-label="Document options"
+                        className="rounded-lg p-1.5 bg-canvas/85 text-ink/75 backdrop-blur-xs shadow-xs hover:bg-canvas hover:text-ink transition-colors cursor-pointer"
                       >
-                        <MoreVertical className="h-4 w-4" />
+                        <MoreHorizontal className="h-3.5 w-3.5" />
                       </button>
 
                       {isMenuOpen && (
                         <>
-                          <div 
+                          <div
                             onClick={(e) => {
                               e.stopPropagation();
                               setActiveMenuId(null);
                             }}
                             className="fixed inset-0 z-10"
                           />
-                          <div className="absolute right-0 mt-1 w-36 origin-top-right rounded-xl border border-slate-100 bg-white p-1 shadow-2xl ring-1 ring-black/5 z-20">
+                          <div className="absolute right-0 mt-1 w-40 rounded-xl border border-border bg-canvas p-1 shadow-xl z-20">
                             {doc.category !== "trash" && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={(e) => startRenaming(doc, e)}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg cursor-pointer"
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-ink hover:bg-paper rounded-lg cursor-pointer"
                                 >
-                                  <Edit3 className="h-3.5 w-3.5" />
+                                  <Edit3 className="h-3.5 w-3.5 text-muted" />
                                   <span>Rename</span>
                                 </button>
                                 <button
-                                  onClick={(e) => onToggleShared(doc.id, e)}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg cursor-pointer"
+                                  type="button"
+                                  onClick={(e) => {
+                                    setActiveMenuId(null);
+                                    onToggleShared(doc.id, e);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs text-ink hover:bg-paper rounded-lg cursor-pointer"
                                 >
-                                  {doc.isShared ? <EyeOff className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
+                                  {doc.isShared ? (
+                                    <EyeOff className="h-3.5 w-3.5 text-muted" />
+                                  ) : (
+                                    <Share2 className="h-3.5 w-3.5 text-muted" />
+                                  )}
                                   <span>{doc.isShared ? "Make Private" : "Share"}</span>
                                 </button>
                               </>
                             )}
                             <button
-                              onClick={(e) => onDeleteDoc(doc.id, e)}
-                              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-crimson hover:bg-crimson-light hover:text-crimson-hover rounded-lg cursor-pointer"
+                              type="button"
+                              onClick={(e) => {
+                                setActiveMenuId(null);
+                                onDeleteDoc(doc.id, e);
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-danger hover:bg-danger/10 rounded-lg cursor-pointer"
                             >
                               <Trash className="h-3.5 w-3.5" />
-                              <span>{doc.category === "trash" ? "Delete Permanently" : "Move to Trash"}</span>
+                              <span>{doc.category === "trash" ? "Delete Forever" : "Move to Trash"}</span>
                             </button>
                           </div>
                         </>
@@ -159,10 +194,10 @@ export default function DocGrid({
                   </div>
                 </div>
 
-                {/* Title and Editing */}
-                <div className="mb-4">
+                {/* Title & Timestamp */}
+                <div className="px-1 pb-1">
                   {isEditing ? (
-                    <form 
+                    <form
                       onSubmit={(e) => handleRenameSubmit(doc.id, e)}
                       onClick={(e) => e.stopPropagation()}
                       className="flex items-center gap-1.5"
@@ -171,53 +206,37 @@ export default function DocGrid({
                         type="text"
                         value={renameValue}
                         onChange={(e) => setRenameValue(e.target.value)}
-                        className="w-full border border-crimson/50 rounded px-2 py-1 text-xs text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-crimson"
+                        className="w-full border border-terracotta/50 rounded-lg px-2 py-1 text-xs text-ink focus:outline-hidden"
                         autoFocus
                       />
-                      <button 
-                        type="submit" 
-                        className="bg-crimson text-white px-2 py-1 rounded text-[10px] font-bold hover:bg-crimson-hover cursor-pointer"
+                      <button
+                        type="submit"
+                        className="bg-terracotta text-white px-2.5 py-1 rounded-lg text-[10px] font-semibold hover:bg-terracotta-hover cursor-pointer"
                       >
                         Save
                       </button>
                     </form>
                   ) : (
-                    <h3 className="text-sm font-bold text-slate-800 truncate leading-snug group-hover:text-crimson transition-colors">
+                    <h3 className="text-sm font-semibold text-ink truncate leading-snug group-hover:text-terracotta transition-colors">
                       {doc.title}
                     </h3>
                   )}
-                  <p className="text-[10px] text-slate-400 mt-1">Edited {doc.lastEdited}</p>
-                </div>
 
-                {/* Footer block (Avatars & Badges) */}
-                <div className="flex items-center justify-between border-t border-slate-100 pt-3.5 mt-2">
-                  {/* Badges */}
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center justify-between mt-1.5">
+                    <p className="text-[11px] text-muted truncate">
+                      Edited {doc.lastEdited}
+                    </p>
                     {doc.isShared ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-crimson-light px-2 py-0.5 text-[9px] font-bold text-crimson border border-crimson/20">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-terracotta shrink-0">
                         <Globe className="h-2.5 w-2.5" /> Shared
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-50 px-2 py-0.5 text-[9px] font-bold text-slate-500 border border-slate-100">
-                        Private
+                      <span className="text-[10px] font-mono text-muted/80 shrink-0">
+                        {cover.label}
                       </span>
                     )}
                   </div>
-
-                  {/* Overlapping Avatars */}
-                  <div className="flex -space-x-1.5 overflow-hidden">
-                    {doc.collaborators.map((c, i) => (
-                      <div
-                        key={i}
-                        className={`h-5.5 w-5.5 rounded-full ${c.color} text-[8px] font-extrabold text-white flex items-center justify-center ring-2 ring-white select-none`}
-                        title={c.name}
-                      >
-                        {c.avatar}
-                      </div>
-                    ))}
-                  </div>
                 </div>
-
               </div>
             );
           })}

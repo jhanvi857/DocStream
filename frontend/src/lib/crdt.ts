@@ -226,7 +226,60 @@ export function generateDeleteOps(
   return ops;
 }
 
-// Optimized diffing algorithm for instant responsive typing
+export interface ImageBlockData {
+  type: "image";
+  id?: string;
+  src: string;
+  caption: string;
+  width?: number; // percentage 25..100
+  align?: "left" | "center" | "right";
+}
+
+const IMAGE_BLOCK_REGEX = /<figure\b[^>]*data-crdt-block="image"[^>]*>[\s\S]*?<\/figure>/gi;
+
+/**
+ * Serializes an image block into a single atomic CRDT token.
+ */
+export function serializeImageBlock(block: ImageBlockData): string {
+  const esc = (s: string) =>
+    s
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const width = Math.min(100, Math.max(25, block.width ?? 100));
+  const align = block.align ?? "center";
+  const idAttr = block.id ? ` data-image-id="${esc(block.id)}"` : "";
+  const cap = esc(block.caption || "");
+  const src = esc(block.src);
+  return `<figure data-crdt-block="image"${idAttr} data-src="${src}" data-caption="${cap}" data-width="${width}" data-align="${align}" contenteditable="false" class="crdt-image-block crdt-align-${align}" style="width:${width}%"><img src="${src}" alt="${cap || "Document image"}" draggable="false" /><figcaption>${cap}</figcaption></figure>`;
+}
+
+/**
+ * Tokenizes editor content so each image block is 1 atomic CRDT node (never split per character).
+ */
+export function tokenizeCRDTContent(text: string): string[] {
+  if (!text.includes('data-crdt-block="image"')) {
+    return Array.from(text);
+  }
+  const tokens: string[] = [];
+  let lastIndex = 0;
+  IMAGE_BLOCK_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = IMAGE_BLOCK_REGEX.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(...Array.from(text.slice(lastIndex, match.index)));
+    }
+    tokens.push(match[0]);
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    tokens.push(...Array.from(text.slice(lastIndex)));
+  }
+  return tokens;
+}
+
+// Optimized diffing algorithm for instant responsive typing + atomic block nodes
 export function diffAndGenerateOps(
   oldDoc: CRDTDoc,
   oldText: string,
@@ -236,6 +289,70 @@ export function diffAndGenerateOps(
 ): Op[] {
   const normalizedOld = oldText.includes("&nbsp;") ? oldText.replace(/&nbsp;/gi, "\u00A0") : oldText;
   const normalizedNew = newText.includes("&nbsp;") ? newText.replace(/&nbsp;/gi, "\u00A0") : newText;
+
+  // Atomic block path when either side contains an image block
+  if (normalizedOld.includes('data-crdt-block="image"') || normalizedNew.includes('data-crdt-block="image"')) {
+    const activeChars = oldDoc.getActiveChars();
+    const oldTokens = activeChars.map((c) => c.char);
+    const newTokens = tokenizeCRDTContent(normalizedNew);
+
+    let prefixLen = 0;
+    while (prefixLen < oldTokens.length && prefixLen < newTokens.length && oldTokens[prefixLen] === newTokens[prefixLen]) {
+      prefixLen++;
+    }
+
+    let suffixLen = 0;
+    while (
+      suffixLen < oldTokens.length - prefixLen &&
+      suffixLen < newTokens.length - prefixLen &&
+      oldTokens[oldTokens.length - 1 - suffixLen] === newTokens[newTokens.length - 1 - suffixLen]
+    ) {
+      suffixLen++;
+    }
+
+    const deletedCount = oldTokens.length - prefixLen - suffixLen;
+    const insertedTokens = newTokens.slice(prefixLen, newTokens.length - suffixLen);
+    const ops: Op[] = [];
+    const nowIso = new Date().toISOString();
+
+    if (deletedCount > 0) {
+      const deletedNodes = activeChars.slice(prefixLen, prefixLen + deletedCount);
+      for (const node of deletedNodes) {
+        ops.push({
+          id: generateUUID(),
+          doc_id: oldDoc.docID,
+          user_id: userID,
+          op_type: "delete",
+          char_id: node.id,
+          char: "",
+          after_id: "",
+          is_deleted: true,
+          created_at: nowIso,
+        });
+      }
+    }
+
+    if (insertedTokens.length > 0) {
+      let afterID = prefixLen > 0 && activeChars[prefixLen - 1] ? activeChars[prefixLen - 1].id : "";
+      for (const tok of insertedTokens) {
+        const charID = `${userID}:${nextClock()}`;
+        ops.push({
+          id: generateUUID(),
+          doc_id: oldDoc.docID,
+          user_id: userID,
+          op_type: "insert",
+          char_id: charID,
+          char: tok,
+          after_id: afterID,
+          is_deleted: false,
+          created_at: nowIso,
+        });
+        afterID = charID;
+      }
+    }
+
+    return ops;
+  }
 
   const oldLen = normalizedOld.length;
   const newLen = normalizedNew.length;

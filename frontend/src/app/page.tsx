@@ -3,19 +3,25 @@
 
 
 import React, { useState, useEffect } from "react";
-import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import HeroSection from "@/components/landing/HeroSection";
-import FeaturesSection from "@/components/landing/FeaturesSection";
 import WatchDemoModal from "@/components/landing/WatchDemoModal";
 import Sidebar from "@/components/dashboard/Sidebar";
 import Header from "@/components/dashboard/Header";
 import DocGrid, { DocumentItem } from "@/components/dashboard/DocGrid";
 import EditorPreview from "@/components/editor/EditorPreview";
-import { ShieldCheck, Sparkles, ArrowRight, Play } from "lucide-react";
+import CommandPalette from "@/components/dashboard/CommandPalette";
+import AssetImage from "@/components/landing/AssetImage";
+import { detectCategory, pickCover } from "@/lib/genreCovers";
+import { ArrowRight } from "lucide-react";
+
+const LandingPage = dynamic(() => import("@/components/landing/LandingPage"), {
+  ssr: true,
+});
 import { 
   getAccessToken, 
   getUserID, 
+  getEmail,
   getDocuments, 
   createDocument, 
   updateDocumentTitle, 
@@ -31,6 +37,19 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState("mydocs");
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [watchDemoOpen, setWatchDemoOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  // Cmd+K / Ctrl+K shortcut on Dashboard
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (activeView === "dashboard" && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((p) => !p);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeView]);
   
   // Dynamic documents state
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -356,67 +375,27 @@ export default function Home() {
   }, 0);
 
   return (
-    <div className="min-h-screen flex flex-col bg-white">
+    <div className="min-h-screen flex flex-col bg-paper">
       
-      {/* 0. LOADING VIEW */}
+      {/* 0. LOADING VIEW (Skeleton shimmer, no spinner) */}
       {activeView === "loading" && (
-        <div className="flex-1 flex flex-col items-center justify-center py-20 text-slate-400">
-          <svg className="animate-spin h-8 w-8 text-crimson mb-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
-          <p className="text-xs font-semibold">Loading DocStream...</p>
+        <div className="flex-1 flex flex-col items-center justify-center p-8 bg-paper">
+          <div className="w-full max-w-[720px] rounded-2xl border border-border bg-canvas p-10 space-y-5 shadow-xs">
+            <div className="h-3 w-36 rounded skeleton-shimmer" />
+            <div className="h-8 w-2/3 rounded-lg skeleton-shimmer" />
+            <div className="h-4 w-full rounded skeleton-shimmer mt-6" />
+            <div className="h-4 w-5/6 rounded skeleton-shimmer" />
+            <div className="h-4 w-3/4 rounded skeleton-shimmer" />
+          </div>
         </div>
       )}
 
       {/* 1. LANDING PAGE VIEW */}
       {activeView === "landing" && (
-        <div className="flex flex-col flex-1">
-          {/* Header/Navbar */}
-          <nav className="sticky top-0 z-50 w-full border-b border-slate-100 bg-white/80 backdrop-blur-md px-6 py-4 flex items-center justify-between">
-            <div className="flex items-center gap-2 cursor-pointer" onClick={() => setActiveView("landing")}>
-              <div className="h-8 w-8 rounded-xl bg-crimson flex items-center justify-center shadow-lg shadow-crimson/15">
-                <svg className="h-4.5 w-4.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                  <line x1="4" y1="22" x2="4" y2="15" />
-                </svg>
-              </div>
-              <span className="font-extrabold text-lg text-slate-900 tracking-tight font-display">DocStream</span>
-            </div>
-
-            <div className="hidden md:flex items-center gap-8 text-xs font-semibold text-slate-500">
-              <a href="#" className="hover:text-crimson transition-colors">Features</a>
-              <a href="#" className="hover:text-crimson transition-colors">Security</a>
-              <a href="#" className="hover:text-crimson transition-colors">Pricing</a>
-              {isAuthenticated ? (
-                <button onClick={() => setActiveView("dashboard")} className="hover:text-crimson transition-colors cursor-pointer">Dashboard</button>
-              ) : (
-                <Link href="/login" className="hover:text-crimson transition-colors">Sign in</Link>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3">
-              {isAuthenticated ? (
-                <button 
-                  onClick={() => setActiveView("dashboard")}
-                  className="rounded-xl bg-crimson hover:bg-crimson-hover text-white px-4 py-2 text-xs font-bold shadow-md shadow-crimson/15 cursor-pointer"
-                >
-                  Go to Dashboard
-                </button>
-              ) : (
-                <Link 
-                  href="/signup"
-                  className="rounded-xl bg-crimson hover:bg-crimson-hover text-white px-4 py-2 text-xs font-bold shadow-md shadow-crimson/15 cursor-pointer"
-                >
-                  Get Started
-                </Link>
-              )}
-            </div>
-          </nav>
-
-          {/* Hero */}
-          <HeroSection 
+        <>
+          <LandingPage
             isAuthenticated={isAuthenticated}
+            onGoToDashboard={() => setActiveView("dashboard")}
             onGetStarted={() => {
               if (isAuthenticated) {
                 setActiveView("dashboard");
@@ -426,76 +405,7 @@ export default function Home() {
             }}
             onWatchDemo={() => setWatchDemoOpen(true)}
           />
-
-          {/* Features */}
-          <FeaturesSection />
-
-          {/* Bottom CTA Section */}
-          <section className="relative overflow-hidden py-28 sm:py-36 select-none border-t border-slate-800/50">
-            {/* Decorative background grid and gradients */}
-            <div className="absolute inset-0 -z-10 bg-[linear-gradient(to_right,#0f172a_1px,transparent_1px),linear-gradient(to_bottom,#0f172a_1px,transparent_1px)] bg-size-[4rem_4rem] mask-[radial-gradient(ellipse_60%_50%_at_50%_40%,#000_70%,transparent_100%)] opacity-40" />
-            <div className="absolute -top-24 left-1/4 -z-10 h-96 w-96 rounded-full bg-crimson/15 blur-3xl" />
-            <div className="absolute -bottom-24 right-1/4 -z-10 h-96 w-96 rounded-full bg-crimson/10 blur-3xl" />
-            
-            <div className="mx-auto max-w-4xl px-6 text-center">
-              <div className="inline-flex items-center gap-2 rounded-full bg-crimson/10 border border-crimson/20 px-4 py-1.5 text-xs font-semibold text-crimson-light mb-8">
-                <Sparkles className="h-3.5 w-3.5 text-crimson" />
-                <span className="text-crimson">Next-Generation Workspaces</span>
-              </div>
-              
-              <h2 className="text-3xl font-extrabold tracking-tight text-primary sm:text-4xl lg:text-5xl font-display leading-[1.15] mb-6">
-                Ready to transform the way <br />
-                your team writes and collaborates?
-              </h2>
-              
-              <p className="mx-auto max-w-xl text-sm leading-relaxed text-slate-400 mb-10">
-                Experience lightning-fast document creation, seamless character-level real-time synchronization, and robust domain security. Set up your team space in less than 2 minutes.
-              </p>
-              
-              {/* Buttons */}
-              <div className="flex flex-wrap items-center justify-center gap-4 mb-16">
-                <button
-                  onClick={() => {
-                    if (isAuthenticated) {
-                      setActiveView("dashboard");
-                    } else {
-                      router.push("/signup");
-                    }
-                  }}
-                  className="group relative inline-flex items-center justify-center gap-2 rounded-xl bg-crimson px-7 py-4 text-xs font-bold text-white shadow-xl shadow-crimson/30 hover:bg-crimson-hover hover:scale-[1.02] transition-all duration-200 cursor-pointer"
-                >
-                  <span>{isAuthenticated ? "Go to Dashboard" : "Start Collaborating Free"}</span>
-                  <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-                </button>
-                <button
-                  onClick={() => setWatchDemoOpen(true)}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-crimson px-7 py-4 text-xs font-bold text-crimson hover:bg-crimson hover:text-white hover:scale-[1.02] transition-all duration-200 cursor-pointer"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current text-crimson" />
-                  <span>See How It Works</span>
-                </button>
-              </div>
-              
-              {/* Trust Indicators */}
-              <div className="grid grid-cols-1 gap-8 sm:grid-cols-3 pt-14 border-t border-slate-900/60">
-                <div className="flex flex-col items-center">
-                  <span className="text-3xl font-bold text-white font-display">99.9%</span>
-                  <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mt-2">Uptime SLA Guarantee</span>
-                </div>
-                <div className="flex flex-col items-center">
-                  <span className="text-3xl font-bold text-white font-display">&lt; 15ms</span>
-                  <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mt-2">Real-time sync latency</span>
-                </div>
-                <div className="flex flex-col items-center">
-                  <span className="text-3xl font-bold text-white font-display">50k+</span>
-                  <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mt-2">Active documents sync</span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Watch Demo Modal */}
-          <WatchDemoModal 
+          <WatchDemoModal
             isOpen={watchDemoOpen}
             onClose={() => setWatchDemoOpen(false)}
             onAction={() => {
@@ -508,62 +418,12 @@ export default function Home() {
             }}
             isAuthenticated={isAuthenticated}
           />
-
-          {/* Landing Footer */}
-          <footer className="bg-crimson text-white py-16 border-t border-slate-800">
-            <div className="mx-auto max-w-7xl px-6 lg:px-8 grid grid-cols-1 md:grid-cols-4 gap-10">
-              <div className="space-y-4">
-                <div className="flex items-center gap-2">
-                  <div className="h-7 w-7 rounded-lg bg-crimson flex items-center justify-center">
-                    <svg className="h-4.5 w-4.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                      <line x1="4" y1="22" x2="4" y2="15" />
-                    </svg>
-                  </div>
-                  <span className="font-bold text-white font-display">DocStream</span>
-                </div>
-                <p className="text-xs leading-relaxed max-w-xs">
-                  A premium SaaS writing workspace configured for modern development environments and real-time syncing workflows.
-                </p>
-              </div>
-
-              <div>
-                <h4 className="text-white text-xs font-bold uppercase tracking-wider mb-4">Product</h4>
-                <ul className="space-y-2 text-xs font-medium">
-                  <li><a href="#" className="hover:text-white transition-colors">Workspace Editor</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">Domain Sharing</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">Access Controls</a></li>
-                </ul>
-              </div>
-
-              <div>
-                <h4 className="text-white text-xs font-bold uppercase tracking-wider mb-4">Integrations</h4>
-                <ul className="space-y-2 text-xs font-medium">
-                  <li><a href="#" className="hover:text-white transition-colors">Notion Sync</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">Slack Mentions</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">Google Drive Import</a></li>
-                </ul>
-              </div>
-
-              <div>
-                <h4 className="text-white text-xs font-bold uppercase tracking-wider mb-4">Security</h4>
-                <ul className="space-y-2 text-xs font-medium">
-                  <li><a href="#" className="hover:text-white transition-colors">ISO Certification</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">End-to-End Encryption</a></li>
-                  <li><a href="#" className="hover:text-white transition-colors">Privacy Audits</a></li>
-                </ul>
-              </div>
-            </div>
-            <div className="mx-auto max-w-7xl px-6 lg:px-8 border-t border-slate-800 pt-8 mt-12 text-center text-xs">
-              <p>© {new Date().getFullYear()} DocStream Inc. All rights reserved.</p>
-            </div>
-          </footer>
-        </div>
+        </>
       )}
 
       {/* 2. DASHBOARD VIEW */}
       {activeView === "dashboard" && (
-        <div className="flex flex-1 flex-row">
+        <div className="flex flex-1 flex-row bg-paper text-ink min-h-screen">
           <Sidebar
             activeTab={activeTab}
             setActiveTab={setActiveTab}
@@ -574,9 +434,11 @@ export default function Home() {
             isOpen={sidebarOpen}
             onClose={() => setSidebarOpen(false)}
             storageUsedBytes={storageUsedBytes}
+            onCreateDoc={handleCreateDoc}
+            onSelectCollection={(q) => setSearchQuery(q)}
           />
 
-          <div className="flex-1 flex flex-col min-h-screen">
+          <div className="flex-1 flex flex-col min-h-screen min-w-0">
             <Header
               onMenuToggle={() => setSidebarOpen(!sidebarOpen)}
               onCreateDoc={handleCreateDoc}
@@ -586,46 +448,114 @@ export default function Home() {
             />
 
             {/* Dashboard Content Container */}
-            <main className="flex-1 px-6 py-8 md:px-8 overflow-y-auto max-w-7xl w-full mx-auto">
-              
-              {/* Dashboard Sub-Header */}
-              <div className="flex items-center justify-between mb-8 border-b border-slate-100 pb-5">
-                <div>
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-800 font-display capitalize">
-                    {activeTab === "mydocs" && "My Documents"}
-                    {activeTab === "shared" && "Shared with me"}
-                    {activeTab === "favorites" && "Favorited Docs"}
-                    {activeTab === "trash" && "Trash Bin"}
-                  </h1>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {activeTab === "mydocs" && "Displaying all active notes and briefs in your private space."}
-                    {activeTab === "shared" && "These documents are actively shared with external team domains."}
-                    {activeTab === "favorites" && "Starred elements for quick access and bookmarks."}
-                    {activeTab === "trash" && "Archived records. Deleting here will wipe files permanently."}
-                  </p>
-                </div>
-                
-                {/* Floating Quick Stats */}
-                <div className="hidden sm:flex items-center gap-4 bg-slate-50 border border-slate-100 rounded-xl px-4 py-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-semibold text-slate-600">
-                    <ShieldCheck className="h-4 w-4 text-crimson" />
-                    <span>Domain Lock</span>
+            <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 overflow-y-auto max-w-6xl w-full mx-auto">
+              {/* Greeting Banner + Continue Writing (on My Documents home) */}
+              {activeTab === "mydocs" && !searchQuery && (
+                <section className="mb-8">
+                  <div className="relative rounded-2xl bg-[#FAFBFC] border border-[#E5E7EB] p-6 sm:p-8 overflow-hidden shadow-xs">
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+                      <div className="md:col-span-8 space-y-5">
+                        <div>
+                          <h1 className="font-sans font-bold text-3xl sm:text-4xl text-ink tracking-tight">
+                            {(() => {
+                              const hr = new Date().getHours();
+                              const part = hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening";
+                              const rawName = (getEmail() || "there").split("@")[0];
+                              const name = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+                              return `Good ${part}, ${name}.`;
+                            })()}
+                          </h1>
+                          <p className="text-xs sm:text-sm text-muted mt-1.5">
+                            Let&apos;s turn your thoughts into something amazing today.
+                          </p>
+                        </div>
+
+                        {/* Continue writing featured card */}
+                        {!loading && filteredDocs.length > 0 && (() => {
+                          const latest = filteredDocs[0];
+                          const latestCover = pickCover(detectCategory(latest.title), latest.id);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectDoc(latest.id)}
+                              className="w-full max-w-md flex items-center justify-between gap-4 rounded-xl border border-border bg-paper/70 hover:bg-paper p-3 text-left transition-all hover:border-terracotta/40 hover:shadow-xs cursor-pointer group"
+                            >
+                              <div className="flex items-center gap-3.5 min-w-0">
+                                <div className="h-12 w-12 rounded-lg overflow-hidden border border-border shrink-0">
+                                  <AssetImage
+                                    src={latestCover.src}
+                                    alt={latest.title}
+                                    variant={latestCover.variant}
+                                    className="w-full h-full"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-[10px] font-mono uppercase tracking-wider text-terracotta">
+                                    Continue writing
+                                  </div>
+                                  <div className="font-sans font-semibold text-base text-ink truncate mt-0.5">
+                                    {latest.title}
+                                  </div>
+                                  <div className="text-[11px] text-muted truncate">
+                                    Edited {latest.lastEdited}
+                                  </div>
+                                </div>
+                              </div>
+                              <ArrowRight className="h-4 w-4 text-muted group-hover:text-terracotta group-hover:translate-x-0.5 transition-all shrink-0 mr-1" />
+                            </button>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Right Decorative Arch */}
+                      <div className="hidden md:flex md:col-span-4 justify-end">
+                        <div className="w-40 h-44 rounded-t-full overflow-hidden border border-border shadow-sm">
+                          <AssetImage
+                            src="/assets/hero-arch.jpg"
+                            alt="Workspace arch"
+                            variant="arch"
+                            className="w-full h-full"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="h-3 w-px bg-slate-200" />
-                  <span className="text-slate-400 font-medium">
-                    {loading ? "Loading..." : `${filteredDocs.length} items found`}
-                  </span>
+                </section>
+              )}
+
+              {/* Section Header */}
+              <div className="flex items-center justify-between mb-5">
+                <div>
+                  <h2 className="font-sans font-bold tracking-tight text-2xl text-ink">
+                    {activeTab === "mydocs" && (searchQuery ? "Search results" : "Recent documents")}
+                    {activeTab === "shared" && "Shared with me"}
+                    {activeTab === "favorites" && "Favorites"}
+                    {activeTab === "trash" && "Trash"}
+                  </h2>
+                  {activeTab !== "mydocs" && (
+                    <p className="text-xs text-muted mt-0.5">
+                      {activeTab === "shared" && "Documents shared with you or your collaborators."}
+                      {activeTab === "favorites" && "Starred documents for quick access."}
+                      {activeTab === "trash" && "Archived documents. Deleting here removes them permanently."}
+                    </p>
+                  )}
                 </div>
+
+                <span className="text-xs font-medium text-muted">
+                  {loading ? "Loading..." : `${filteredDocs.length} ${filteredDocs.length === 1 ? "document" : "documents"}`}
+                </span>
               </div>
 
-              {/* Grid layout */}
+              {/* Skeleton shimmer loading or DocGrid */}
               {loading ? (
-                <div className="flex flex-col items-center justify-center py-20 text-slate-400">
-                  <svg className="animate-spin h-8 w-8 text-crimson mb-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                  </svg>
-                  <p className="text-xs font-semibold">Retrieving workspace documents...</p>
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="rounded-2xl border border-border bg-canvas p-3 space-y-3">
+                      <div className="h-28 w-full rounded-xl skeleton-shimmer" />
+                      <div className="h-4 w-3/4 rounded skeleton-shimmer" />
+                      <div className="h-3 w-1/2 rounded skeleton-shimmer" />
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <DocGrid
@@ -639,6 +569,14 @@ export default function Home() {
               )}
             </main>
           </div>
+
+          <CommandPalette
+            isOpen={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            documents={documents}
+            onSelectDoc={handleSelectDoc}
+            onCreateDoc={handleCreateDoc}
+          />
         </div>
       )}
 

@@ -1,15 +1,31 @@
 /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps, react-hooks/immutability, @typescript-eslint/no-unused-vars */
 "use client";
 
-import React, { useEffect, useRef, useState, useMemo } from "react";
+import React, { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import {
   ArrowLeft, Bold, Italic, Underline, List, Heading1, Heading2,
-  MessageSquare, Star, Lock, Globe, CheckCircle, Users, ShieldAlert, Trash2
+  MessageSquare, Star, Lock, Globe, Check, Users, ShieldAlert, Trash2,
+  History, PanelLeft, ZoomIn, ZoomOut, Maximize2, Minimize2,
+  Undo2, Redo2, Code, X, Image as ImageIcon, AlignLeft, AlignCenter, AlignRight,
+  Download, LayoutTemplate, CheckCircle2, Reply, AtSign, Palette
 } from "lucide-react";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { DocumentItem } from "../dashboard/DocGrid";
-import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, Document, HistoryOp } from "@/lib/api";
-import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar } from "@/lib/crdt";
+import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, deleteDocumentImage, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
+import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock } from "@/lib/crdt";
+import { DOC_TEMPLATES } from "@/lib/templates";
+import { exportDocumentAsMarkdown, exportDocumentAsPDF } from "@/lib/exportDoc";
+import CommandPalette from "../dashboard/CommandPalette";
 import ShareModal from "./ShareModal";
+import VersionHistoryModal from "./VersionHistoryModal";
+
+interface CommentReply {
+  id: string;
+  author: string;
+  avatar: string;
+  text: string;
+  createdAt: string;
+}
 
 interface Comment {
   id: string;
@@ -20,6 +36,8 @@ interface Comment {
   time: string;
   createdAt?: string;
   rangeText?: string;
+  resolved?: boolean;
+  replies?: CommentReply[];
 }
 
 interface EditorPreviewProps {
@@ -53,6 +71,17 @@ export default function EditorPreview({
   const [fullDoc, setFullDoc] = useState<Document | null>(null);
   const [userRole, setUserRole] = useState<"owner" | "editor" | "viewer">("viewer");
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showStyleDrawer, setShowStyleDrawer] = useState(false);
+  const [docStyle, setDocStyle] = useState<Required<DocumentStyle>>({
+    theme: "paper",
+    font: "serif",
+    width: "normal",
+  });
+  const [textSize, setTextSize] = useState<"s" | "m" | "l">(() => {
+    if (typeof window === "undefined") return "m";
+    const saved = localStorage.getItem("docstream_user_text_size");
+    return saved === "s" || saved === "l" ? saved : "m";
+  });
 
   useEffect(() => {
     if (!doc.id) return;
@@ -60,6 +89,13 @@ export default function EditorPreview({
       try {
         const details = await getDocument(doc.id);
         setFullDoc(details);
+        if (details.style && typeof details.style === "object") {
+          setDocStyle({
+            theme: details.style.theme || "paper",
+            font: details.style.font || "serif",
+            width: details.style.width || "normal",
+          });
+        }
         if (details.user_role) {
           setUserRole(details.user_role as "owner" | "editor" | "viewer");
         } else {
@@ -242,6 +278,96 @@ export default function EditorPreview({
   // Outline Generation State
   const [headings, setHeadings] = useState<Array<{ id: string; text: string; level: string }>>([]);
 
+  // Presentation-only UI States (Image A restyle & Framer Motion)
+  const shouldReduceMotion = useReducedMotion();
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const [zoom, setZoom] = useState(100);
+  const [isFocusMode, setIsFocusMode] = useState(false);
+  const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
+  const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historyPreviewText, setHistoryPreviewText] = useState("");
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [selectedImage, setSelectedImage] = useState<{
+    index: number;
+    src: string;
+    caption: string;
+    width: number;
+    align: "left" | "center" | "right";
+    top: number;
+  } | null>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [wordCount, setWordCount] = useState(0);
+  const [floatingToolbar, setFloatingToolbar] = useState<{ top: number; left: number } | null>(null);
+  const [slashMenu, setSlashMenu] = useState<{ top: number; left: number } | null>(null);
+  const [showTemplatesMenu, setShowTemplatesMenu] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [commentFilter, setCommentFilter] = useState<"open" | "resolved">("open");
+  const [replyingToId, setReplyingToId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [mentionMenu, setMentionMenu] = useState<{
+    top: number;
+    left: number;
+    query: string;
+    items: string[];
+  } | null>(null);
+  const mentionTimerRef = useRef<number | null>(null);
+  const [activeCursorLabels, setActiveCursorLabels] = useState<Record<string, boolean>>({});
+  const cursorIdleTimersRef = useRef<Record<string, number>>({});
+  const docCardRef = useRef<HTMLDivElement>(null);
+
+  const CURSOR_PALETTE = ["#78816D", "#B7791F", "#5B7B9A", "#845A7A", "#4E8080"];
+  const getCursorColor = useCallback((userId: string) => {
+    let hash = 0;
+    for (let i = 0; i < userId.length; i++) {
+      hash = (hash * 31 + userId.charCodeAt(i)) | 0;
+    }
+    return CURSOR_PALETTE[Math.abs(hash) % CURSOR_PALETTE.length];
+  }, []);
+
+  const readTime = Math.max(1, Math.ceil(wordCount / 200));
+
+  // Recompute word count non-invasively when editor content settles
+  const refreshWordCount = useCallback(() => {
+    if (!editorRef.current) return;
+    const text = (editorRef.current.innerText || "").trim();
+    if (!text) {
+      setWordCount(0);
+      return;
+    }
+    setWordCount(text.split(/\s+/).filter(Boolean).length);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(refreshWordCount, 120);
+    return () => window.clearTimeout(timer);
+  }, [fullDoc, saveStatus, refreshWordCount]);
+
+  // Fade out collaborator cursor name labels after 2s of inactivity
+  useEffect(() => {
+    const timers = cursorIdleTimersRef.current;
+    Object.keys(cursorCoords).forEach((uid) => {
+      setActiveCursorLabels((prev) => (prev[uid] ? prev : { ...prev, [uid]: true }));
+      if (timers[uid]) {
+        window.clearTimeout(timers[uid]);
+      }
+      timers[uid] = window.setTimeout(() => {
+        setActiveCursorLabels((prev) => ({ ...prev, [uid]: false }));
+      }, 2000);
+    });
+  }, [cursorCoords]);
+
+  useEffect(() => {
+    const timers = cursorIdleTimersRef.current;
+    return () => {
+      Object.values(timers).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
   // Caret Offset calculation functions to prevent caret jump on content update
   const getCaretPosition = (element: HTMLElement): number => {
     let position = 0;
@@ -418,7 +544,10 @@ export default function EditorPreview({
 
             const content = crdtRef.current.toText();
             if (editorRef.current) {
-              editorRef.current.innerHTML = formatCRDTToHTML(content) || "<h2>Untitled Document</h2><p>Click here to start editing your new page...</p>";
+              const initialHtml = formatCRDTToHTML(content) || "<h2>Untitled Document</h2><p>Click here to start editing your new page...</p>";
+              editorRef.current.innerHTML = initialHtml;
+              undoStackRef.current = [initialHtml];
+              redoStackRef.current = [];
               updateOutline();
             }
             break;
@@ -430,6 +559,18 @@ export default function EditorPreview({
             const payload = msg.payload || {};
             if (payload.user_id) {
               userIDRef.current = payload.user_id;
+            }
+            break;
+          }
+
+          case "style_update": {
+            const next = msg.payload as DocumentStyle | undefined;
+            if (next) {
+              setDocStyle((prev) => ({
+                theme: next.theme || prev.theme,
+                font: next.font || prev.font,
+                width: next.width || prev.width,
+              }));
             }
             break;
           }
@@ -735,7 +876,42 @@ export default function EditorPreview({
     }
   };
 
+  const handleUndo = () => {
+    if (!editorRef.current || userRole === "viewer") return;
+    if (undoStackRef.current.length <= 1) return;
+    const current = undoStackRef.current.pop()!;
+    redoStackRef.current.push(current);
+    const previous = undoStackRef.current[undoStackRef.current.length - 1];
+    editorRef.current.innerHTML = previous;
+    setCaretPosition(editorRef.current, editorRef.current.innerText.length);
+    handleInput(true);
+  };
+
+  const handleRedo = () => {
+    if (!editorRef.current || userRole === "viewer") return;
+    if (redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current.pop()!;
+    undoStackRef.current.push(next);
+    editorRef.current.innerHTML = next;
+    setCaretPosition(editorRef.current, editorRef.current.innerText.length);
+    handleInput(true);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+    }
+
     if (e.key === "Tab" && activeSuggestion) {
       e.preventDefault();
       acceptSuggestion();
@@ -744,12 +920,189 @@ export default function EditorPreview({
 
     if (e.key === "Escape") {
       setActiveSuggestion(null);
+      setSlashMenu(null);
+      setFloatingToolbar(null);
       return;
     }
   };
 
+  const applySlashCommand = (command: string, value: string = "") => {
+    if (!editorRef.current) return;
+    // Remove the trailing "/" before applying block/format command
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+        const textNode = range.startContainer as Text;
+        const text = textNode.textContent || "";
+        if (text[range.startOffset - 1] === "/") {
+          textNode.deleteData(range.startOffset - 1, 1);
+          range.setStart(textNode, range.startOffset);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    }
+    setSlashMenu(null);
+    applyFormat(command, value);
+  };
+
+  const insertImageBlockAtCaret = (htmlBlock: string) => {
+    if (!editorRef.current) return;
+    editorRef.current.focus();
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0 && editorRef.current.contains(selection.anchorNode)) {
+      const range = selection.getRangeAt(0);
+      range.deleteContents();
+      const temp = document.createElement("div");
+      temp.innerHTML = htmlBlock;
+      const frag = document.createDocumentFragment();
+      let lastNode: Node | null = null;
+      while (temp.firstChild) {
+        lastNode = temp.firstChild;
+        frag.appendChild(temp.firstChild);
+      }
+      range.insertNode(frag);
+      if (lastNode) {
+        const afterRange = document.createRange();
+        afterRange.setStartAfter(lastNode);
+        afterRange.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(afterRange);
+      }
+    } else {
+      editorRef.current.insertAdjacentHTML("beforeend", htmlBlock);
+    }
+    handleInput();
+  };
+
+  const handleImageFiles = async (files: FileList | File[]) => {
+    if (userRole === "viewer") return;
+    const file = files[0];
+    if (!file) return;
+
+    const allowed = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
+    if (!allowed.has(file.type)) {
+      setImageError("Only PNG, JPG, and WebP images are supported.");
+      window.setTimeout(() => setImageError(""), 4000);
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setImageError("Image must be 5MB or smaller.");
+      window.setTimeout(() => setImageError(""), 4000);
+      return;
+    }
+
+    setImageError("");
+    setUploadingImage(true);
+    try {
+      const uploaded = await uploadDocumentImage(doc.id, file);
+      const blockHtml = serializeImageBlock({
+        type: "image",
+        id: uploaded.id,
+        src: uploaded.url,
+        caption: "",
+        width: 100,
+        align: "center",
+      });
+      insertImageBlockAtCaret(blockHtml);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to upload image";
+      setImageError(msg);
+      window.setTimeout(() => setImageError(""), 4000);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleEditorDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    setIsDraggingImage(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      const file = e.dataTransfer.files[0];
+      if (file.type.startsWith("image/")) {
+        e.preventDefault();
+        void handleImageFiles([file]);
+      }
+    }
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith("image/")) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          void handleImageFiles([file]);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (userRole === "viewer" || !editorRef.current || !docCardRef.current) return;
+    const target = e.target as HTMLElement;
+    const figure = target.closest('figure[data-crdt-block="image"]') as HTMLElement | null;
+    if (!figure) {
+      setSelectedImage(null);
+      return;
+    }
+
+    const figures = Array.from(editorRef.current.querySelectorAll('figure[data-crdt-block="image"]'));
+    const index = figures.indexOf(figure);
+    if (index === -1) return;
+
+    const figRect = figure.getBoundingClientRect();
+    const cardRect = docCardRef.current.getBoundingClientRect();
+    setSelectedImage({
+      index,
+      src: figure.getAttribute("data-src") || "",
+      caption: figure.getAttribute("data-caption") || "",
+      width: parseInt(figure.getAttribute("data-width") || "100", 10) || 100,
+      align: (figure.getAttribute("data-align") as "left" | "center" | "right") || "center",
+      top: Math.max(12, figRect.top - cardRect.top - 56),
+    });
+  };
+
+  const updateSelectedImage = (patch: Partial<{ caption: string; width: number; align: "left" | "center" | "right" }>) => {
+    if (!selectedImage || !editorRef.current) return;
+    const figures = Array.from(editorRef.current.querySelectorAll('figure[data-crdt-block="image"]'));
+    const figure = figures[selectedImage.index] as HTMLElement | undefined;
+    if (!figure) return;
+
+    const next = { ...selectedImage, ...patch };
+    setSelectedImage(next);
+
+    figure.setAttribute("data-caption", next.caption);
+    figure.setAttribute("data-width", String(next.width));
+    figure.setAttribute("data-align", next.align);
+    figure.style.width = `${next.width}%`;
+    figure.className = `crdt-image-block crdt-align-${next.align}`;
+
+    const imgEl = figure.querySelector("img");
+    if (imgEl) imgEl.alt = next.caption || "Document image";
+    const capEl = figure.querySelector("figcaption");
+    if (capEl) capEl.textContent = next.caption;
+
+    handleInput();
+  };
+
+  const removeSelectedImage = () => {
+    if (!selectedImage || !editorRef.current) return;
+    const figures = Array.from(editorRef.current.querySelectorAll('figure[data-crdt-block="image"]'));
+    const figure = figures[selectedImage.index];
+    if (figure) {
+      figure.remove();
+      setSelectedImage(null);
+      handleInput();
+    }
+  };
+
   // Handle local text editing - optimized for 60fps native typing speed
-  const handleInput = () => {
+  const handleInput = (skipHistory = false) => {
     if (!editorRef.current) return;
 
     // Instantly clear ghost suggestion when typing
@@ -765,6 +1118,36 @@ export default function EditorPreview({
     if (newText === oldText) {
       setSaveStatus("saved");
       return;
+    }
+
+    if (userRole !== "viewer" && oldText.includes('data-image-id="')) {
+      const extractImageIds = (html: string) => {
+        const ids = new Set<string>();
+        const re = /data-image-id="([^"]+)"/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(html)) !== null) {
+          ids.add(m[1]);
+        }
+        return ids;
+      };
+      const oldIds = extractImageIds(oldText);
+      const newIds = extractImageIds(newText);
+      oldIds.forEach((imageId) => {
+        if (!newIds.has(imageId)) {
+          void deleteDocumentImage(doc.id, imageId).catch((err) => {
+            console.warn("Failed to delete removed image from server:", err);
+          });
+        }
+      });
+    }
+
+    if (!skipHistory) {
+      const stack = undoStackRef.current;
+      if (stack.length === 0 || stack[stack.length - 1] !== rawText) {
+        stack.push(rawText);
+        if (stack.length > 100) stack.shift();
+        redoStackRef.current = [];
+      }
     }
 
     // Generate local operations via fast character diffing
@@ -866,15 +1249,151 @@ export default function EditorPreview({
     }, 100);
   };
 
-  // Tracking text highlighting for comment threads
+  // Tracking text highlighting for comment threads and floating selection toolbar
   const handleMouseUp = () => {
     const selection = window.getSelection();
-    if (selection && selection.toString().trim().length > 0) {
+    if (selection && selection.toString().trim().length > 0 && selection.rangeCount > 0 && docCardRef.current) {
       setSelectedText(selection.toString().trim());
+      if (userRole !== "viewer") {
+        const rect = selection.getRangeAt(0).getBoundingClientRect();
+        const cardRect = docCardRef.current.getBoundingClientRect();
+        if (rect.width > 0) {
+          setFloatingToolbar({
+            top: Math.max(8, rect.top - cardRect.top - 48),
+            left: Math.min(Math.max(16, rect.left - cardRect.left + rect.width / 2 - 120), cardRect.width - 260),
+          });
+        }
+      }
     } else {
       setSelectedText("");
+      setFloatingToolbar(null);
     }
     handleCaretUpdate();
+  };
+
+  // Cmd+K / Ctrl+K opens Command Palette
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowCommandPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, []);
+
+  const insertRichBlock = (html: string, stripLeadingSlash = false) => {
+    if (!editorRef.current) return;
+    editorRef.current.focus();
+    const selection = window.getSelection();
+    if (stripLeadingSlash && selection && selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+        const textNode = range.startContainer as Text;
+        const text = textNode.textContent || "";
+        if (text[range.startOffset - 1] === "/") {
+          textNode.deleteData(range.startOffset - 1, 1);
+          range.setStart(textNode, range.startOffset);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    }
+    setSlashMenu(null);
+    insertImageBlockAtCaret(html);
+  };
+
+  const insertMentionAtCaret = (email: string) => {
+    if (!editorRef.current) return;
+    editorRef.current.focus();
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      if (range.startContainer.nodeType === Node.TEXT_NODE) {
+        const textNode = range.startContainer as Text;
+        const before = (textNode.textContent || "").slice(0, range.startOffset);
+        const atIdx = before.lastIndexOf("@");
+        if (atIdx !== -1) {
+          textNode.deleteData(atIdx, range.startOffset - atIdx);
+          range.setStart(textNode, atIdx);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    }
+    const handleName = email.split("@")[0];
+    setMentionMenu(null);
+    insertImageBlockAtCaret(`<span class="crdt-mention" contenteditable="false">@${handleName}</span>&nbsp;`);
+    void selectMention(doc.id, email).catch(() => {});
+  };
+
+  const handleEditorKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    handleMouseUp();
+    if (userRole === "viewer" || !editorRef.current) return;
+
+    if (e.key === "/") {
+      const caretPos = getCaretPosition(editorRef.current);
+      const coords = getCaretCoordinates(editorRef.current, caretPos);
+      if (coords) {
+        setSlashMenu({ top: coords.top + 88, left: Math.min(coords.left + 48, 420) });
+      }
+      setMentionMenu(null);
+      return;
+    }
+
+    if (e.key === "Escape") {
+      setSlashMenu(null);
+      setMentionMenu(null);
+      return;
+    }
+
+    if (e.key === " " || e.key === "Enter") {
+      setSlashMenu(null);
+      setMentionMenu(null);
+      return;
+    }
+
+    // Detect @mention query before caret
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      const preRange = range.cloneRange();
+      preRange.selectNodeContents(editorRef.current);
+      preRange.setEnd(range.endContainer, range.endOffset);
+      const beforeText = preRange.toString();
+      const mentionMatch = beforeText.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
+
+      if (mentionMatch) {
+        const q = mentionMatch[1] || "";
+        const caretPos = getCaretPosition(editorRef.current);
+        const coords = getCaretCoordinates(editorRef.current, caretPos);
+        if (mentionTimerRef.current) window.clearTimeout(mentionTimerRef.current);
+        mentionTimerRef.current = window.setTimeout(async () => {
+          try {
+            const suggestions = await suggestMentions(doc.id, q);
+            const fallbackCollabs = collaborators.map((c) => c.userName).filter((n) => n.toLowerCase().includes(q.toLowerCase()));
+            const merged = Array.from(new Set([...(suggestions || []), ...fallbackCollabs])).slice(0, 6);
+            if (coords && merged.length > 0) {
+              setMentionMenu({
+                top: coords.top + 88,
+                left: Math.min(coords.left + 48, 420),
+                query: q,
+                items: merged,
+              });
+            } else {
+              setMentionMenu(null);
+            }
+          } catch {
+            setMentionMenu(null);
+          }
+        }, 120);
+      } else {
+        setMentionMenu(null);
+      }
+    }
   };
 
   // Apply rich-text formatting (h1, h2, h3, bold, italic, underline, list)
@@ -1000,6 +1519,33 @@ export default function EditorPreview({
     localStorage.removeItem(`docstream_comments_${doc.id}`);
   };
 
+  const handleToggleResolveComment = (commentId: string) => {
+    const updated = comments.map((c) =>
+      c.id === commentId ? { ...c, resolved: !c.resolved } : c
+    );
+    setComments(updated);
+    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
+  };
+
+  const handleAddReply = (commentId: string) => {
+    if (!replyText.trim()) return;
+    const email = getEmail() || "you@company.com";
+    const newReply: CommentReply = {
+      id: Date.now().toString(),
+      author: email.split("@")[0],
+      avatar: email.substring(0, 2).toUpperCase(),
+      text: replyText.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    const updated = comments.map((c) =>
+      c.id === commentId ? { ...c, replies: [...(c.replies || []), newReply] } : c
+    );
+    setComments(updated);
+    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
+    setReplyText("");
+    setReplyingToId(null);
+  };
+
   // Smooth scroll helper for Table of Contents anchors
   const scrollToHeading = (id: string) => {
     const el = document.getElementById(id);
@@ -1008,259 +1554,851 @@ export default function EditorPreview({
     }
   };
 
-  return (
-    <div className="flex flex-1 flex-col bg-slate-50 min-h-screen">
+  const updateDocStyle = (patch: Partial<DocumentStyle>) => {
+    if (userRole === "viewer") return;
+    const nextStyle: Required<DocumentStyle> = {
+      ...docStyle,
+      ...patch,
+    };
+    setDocStyle(nextStyle);
 
-      {/* Editor Sub-Header / Tool Bar */}
-      <div className="flex h-16 w-full items-center justify-between border-b border-slate-100 bg-white px-6">
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: "style_update",
+          doc_id: doc.id,
+          payload: nextStyle,
+        })
+      );
+    } else {
+      void updateDocumentStyle(doc.id, nextStyle).catch((err) =>
+        console.error("Failed to persist document style", err)
+      );
+    }
+  };
 
-        {/* Back and Title */}
-        <div className="flex items-center gap-4 max-w-xl flex-1">
-          <button
-            onClick={onBack}
-            className="inline-flex items-center justify-center p-2 rounded-xl text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="h-4.5 w-4.5" />
-          </button>
+  const handleUserTextSizeChange = (size: "s" | "m" | "l") => {
+    setTextSize(size);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("docstream_user_text_size", size);
+    }
+  };
 
-          <div className="flex flex-col flex-1">
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                onUpdateTitle(doc.id, e.target.value);
+  const easeCurve = [0.22, 1, 0.36, 1] as const;
+
+  const outlineContent = (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between px-3 pt-4 pb-2">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-muted">
+          Outline
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setHistoryPreviewText(editorRef.current?.innerText || "");
+            setShowHistoryModal(true);
+            fetchHistoryLog();
+          }}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted hover:text-ink hover:bg-linen transition-colors cursor-pointer"
+        >
+          <History className="h-3.5 w-3.5" />
+          <span>History</span>
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
+        {headings.length === 0 ? (
+          <p className="text-xs text-muted italic px-2 py-3 leading-relaxed">
+            Add headings (H1, H2, H3) to build your document outline.
+          </p>
+        ) : (
+          headings.map((h, idx) => (
+            <button
+              key={`${h.id}-${idx}`}
+              type="button"
+              onClick={() => {
+                scrollToHeading(h.id);
+                setMobileOutlineOpen(false);
               }}
-              className="text-sm font-bold text-slate-800 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-crimson focus:outline-hidden py-0.5 px-1 rounded transition-colors"
-            />
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer hover:bg-linen/80 truncate ${
+                h.level === "h1"
+                  ? "text-ink font-semibold"
+                  : h.level === "h2"
+                  ? "text-ink/85 font-medium pl-5"
+                  : "text-muted pl-7 text-[11px]"
+              }`}
+            >
+              {h.text}
+            </button>
+          ))
+        )}
+      </div>
 
-            {/* Auto Save Sync Status */}
-            <div className="flex items-center gap-1.5 px-1 mt-0.5 select-none">
-              {!wsConnected ? (
-                <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
-                  <span className="text-[10px] text-amber-500 font-semibold flex items-center gap-0.5">
-                    Connecting to server... <ShieldAlert className="h-2.5 w-2.5" />
-                  </span>
-                </>
-              ) : saveStatus === "saving" ? (
-                <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-crimson animate-pulse" />
-                  <span className="text-[10px] text-slate-400 font-medium">Syncing changes...</span>
-                </>
-              ) : (
-                <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  <span className="text-[10px] text-slate-400 font-medium flex items-center gap-0.5">
-                    Saved to Cloud <CheckCircle className="h-2.5 w-2.5 text-crimson" />
-                  </span>
-                </>
-              )}
-            </div>
+      <div className="border-t border-border px-3 py-3 mt-auto">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-2">
+          Shortcuts
+        </p>
+        <div className="text-[11px] text-muted space-y-1">
+          <div className="flex justify-between">
+            <span>Slash menu</span>
+            <kbd className="font-mono text-[10px] bg-linen px-1.5 py-0.5 rounded text-ink">/</kbd>
+          </div>
+          <div className="flex justify-between">
+            <span>Bold / Italic</span>
+            <kbd className="font-mono text-[10px] bg-linen px-1.5 py-0.5 rounded text-ink">Ctrl+B / I</kbd>
           </div>
         </div>
+      </div>
+    </div>
+  );
 
-        {/* Action buttons (Favorites, Share) */}
-        <div className="flex items-center gap-2">
-          {/* Favorites Star Toggle */}
-          <button
-            onClick={(e) => onToggleFavorite(doc.id, e)}
-            className={`rounded-xl p-2.5 border border-slate-100 transition-colors cursor-pointer hover:bg-slate-50 ${doc.isFavorite ? "text-crimson bg-crimson-light/30 border-crimson/20" : "text-slate-400"
-              }`}
+  return (
+    <motion.div
+      initial={shouldReduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.15, ease: easeCurve }}
+      className="flex flex-1 flex-col bg-paper text-ink min-h-screen transition-colors duration-300"
+    >
+      {/* Slim Top Bar */}
+      <header className="flex h-14 w-full items-center justify-between border-b border-border bg-canvas/90 backdrop-blur-sm px-3 sm:px-5 transition-colors duration-300 z-20">
+        {/* Left: Back, Mobile Outline Toggle, Breadcrumb */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <motion.button
+            type="button"
+            onClick={onBack}
+            whileHover={shouldReduceMotion ? undefined : { y: -1 }}
+            whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
+            aria-label="Back to documents"
+            className="inline-flex items-center justify-center p-2 rounded-lg text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer shrink-0"
           >
-            <Star className={`h-4.5 w-4.5 ${doc.isFavorite ? "fill-current" : ""}`} />
+            <ArrowLeft className="h-4 w-4" />
+          </motion.button>
+
+          <button
+            type="button"
+            onClick={() => setMobileOutlineOpen(true)}
+            aria-label="Open document outline"
+            className="md:hidden inline-flex items-center justify-center p-2 rounded-lg text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer shrink-0"
+          >
+            <PanelLeft className="h-4 w-4" />
           </button>
 
-          {/* Share Button Toggle */}
-          <button
+          <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 text-xs text-muted min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="hover:text-ink transition-colors cursor-pointer shrink-0"
+            >
+              My documents
+            </button>
+            <span aria-hidden="true" className="text-border">/</span>
+            <span className="font-medium text-ink truncate max-w-[200px]">
+              {title || "Untitled document"}
+            </span>
+          </nav>
+        </div>
+
+        {/* Center/Right: Save Status, Avatar Stack, Theme Toggle, Star, Share */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Save Status with check icon morph */}
+          <div className="hidden sm:flex items-center gap-1.5 text-xs text-muted select-none px-2">
+            {!wsConnected ? (
+              <>
+                <span className="h-2 w-2 rounded-full bg-amber animate-pulse" />
+                <span className="text-amber font-medium flex items-center gap-1">
+                  Connecting <ShieldAlert className="h-3 w-3" />
+                </span>
+              </>
+            ) : saveStatus === "saving" ? (
+              <>
+                <span className="h-2 w-2 rounded-full bg-terracotta animate-pulse" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              <AnimatePresence mode="wait">
+                <motion.span
+                  key="saved-check"
+                  initial={shouldReduceMotion ? false : { scale: 0.7, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.7, opacity: 0 }}
+                  transition={{ duration: 0.2, ease: easeCurve }}
+                  className="inline-flex items-center gap-1.5 text-[#4FA39A] font-medium"
+                >
+                  <Check className="h-3.5 w-3.5 text-[#4FA39A]" strokeWidth={2.5} />
+                  <span>Saved just now</span>
+                </motion.span>
+              </AnimatePresence>
+            )}
+          </div>
+
+          {/* Live Collaborator Avatar Stack */}
+          <div className="flex items-center -space-x-2" aria-label="Active collaborators">
+            <AnimatePresence initial={false}>
+              {collaborators.slice(0, 4).map((c) => {
+                const bg = getCursorColor(c.userID);
+                const initials = c.userName.substring(0, 2).toUpperCase();
+                return (
+                  <motion.div
+                    key={c.userID}
+                    initial={shouldReduceMotion ? false : { opacity: 0, x: 10, scale: 0.85 }}
+                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                    exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
+                    transition={{ duration: 0.2, ease: easeCurve }}
+                    title={c.userName.split("@")[0]}
+                    className="h-7 w-7 rounded-full text-white font-semibold text-[10px] flex items-center justify-center ring-2 ring-canvas select-none shadow-xs"
+                    style={{ backgroundColor: bg }}
+                  >
+                    {initials}
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
+            {collaborators.length > 4 && (
+              <div className="h-7 w-7 rounded-full bg-linen text-ink font-semibold text-[10px] flex items-center justify-center ring-2 ring-canvas select-none">
+                +{collaborators.length - 4}
+              </div>
+            )}
+          </div>
+
+          {/* Favorite Toggle */}
+          <motion.button
+            type="button"
+            onClick={(e) => onToggleFavorite(doc.id, e)}
+            whileHover={shouldReduceMotion ? undefined : { y: -1 }}
+            whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
+            aria-label={doc.isFavorite ? "Remove from favorites" : "Add to favorites"}
+            className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+              doc.isFavorite
+                ? "text-terracotta bg-linen border-terracotta/30"
+                : "text-muted border-transparent hover:bg-linen hover:text-ink"
+            }`}
+          >
+            <Star className={`h-4 w-4 ${doc.isFavorite ? "fill-current" : ""}`} />
+          </motion.button>
+
+          {/* Terracotta Share Button */}
+          <motion.button
+            type="button"
             onClick={() => setShowShareModal(true)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold border transition-all cursor-pointer ${doc.isShared
-                ? "bg-crimson-light text-crimson border-crimson/20 hover:bg-crimson-light/80"
-                : "bg-crimson hover:bg-crimson-hover text-white border-transparent shadow-md shadow-crimson/10 hover:scale-[1.02]"
-              }`}
+            whileHover={shouldReduceMotion ? undefined : { y: -1 }}
+            whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-terracotta hover:bg-terracotta-hover text-white px-3.5 py-1.5 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
           >
             {doc.isShared ? <Globe className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-            <span>{doc.isShared ? "Shared Link Active" : "Share Doc"}</span>
+            <span>Share</span>
+          </motion.button>
+        </div>
+      </header>
+
+      {/* Formatting Toolbar Row */}
+      <div
+        className={`flex items-center justify-between border-b border-border bg-canvas/80 px-3 sm:px-6 py-1.5 transition-colors duration-300 z-10 ${
+          userRole === "viewer" ? "pointer-events-none opacity-60" : ""
+        }`}
+      >
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleUndo}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleRedo}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-border mx-1.5" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("formatBlock", "p")}
+            className="px-2 py-1 rounded-md text-xs font-medium text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            Normal
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("formatBlock", "h1")}
+            title="Heading 1"
+            aria-label="Heading 1"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Heading1 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("formatBlock", "h2")}
+            title="Heading 2"
+            aria-label="Heading 2"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Heading2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("formatBlock", "h3")}
+            title="Heading 3"
+            className="px-1.5 py-1 rounded-md text-xs font-semibold text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            H3
+          </button>
+
+          <div className="h-4 w-px bg-border mx-1.5" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("bold")}
+            title="Bold"
+            aria-label="Bold"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Bold className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("italic")}
+            title="Italic"
+            aria-label="Italic"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Italic className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("underline")}
+            title="Underline"
+            aria-label="Underline"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Underline className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("insertUnorderedList")}
+            title="Bulleted List"
+            aria-label="Bulleted List"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <List className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat("formatBlock", "pre")}
+            title="Code Block"
+            aria-label="Code Block"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <Code className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => imageInputRef.current?.click()}
+            title="Insert Image (max 5MB)"
+            aria-label="Insert Image"
+            className="p-1.5 rounded-md text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+          </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void handleImageFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto relative">
+          {/* Templates Dropdown */}
+          {userRole !== "viewer" && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTemplatesMenu((p) => !p);
+                  setShowExportMenu(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+              >
+                <LayoutTemplate className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Templates</span>
+              </button>
+              {showTemplatesMenu && (
+                <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-border bg-canvas shadow-xl p-1.5 z-40">
+                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Category Templates
+                  </div>
+                  {DOC_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        setShowTemplatesMenu(false);
+                        insertRichBlock(tpl.html, false);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-paper transition-colors cursor-pointer"
+                    >
+                      <div className="text-xs font-semibold text-ink">{tpl.label}</div>
+                      <div className="text-[10px] text-muted">{tpl.description}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Export Dropdown (Markdown & PDF) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowExportMenu((p) => !p);
+                setShowTemplatesMenu(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Export</span>
+            </button>
+            {showExportMenu && (
+              <div className="absolute right-0 mt-1.5 w-48 rounded-xl border border-border bg-canvas shadow-xl p-1.5 z-40">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    exportDocumentAsMarkdown(title, editorRef.current?.innerHTML || "");
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-ink hover:bg-paper transition-colors cursor-pointer"
+                >
+                  Export Markdown (.md)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    exportDocumentAsPDF();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-ink hover:bg-paper transition-colors cursor-pointer"
+                >
+                  Export PDF (Print)
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowCommandPalette(true)}
+            title="Command Palette (Ctrl+K)"
+            className="hidden md:inline-flex items-center gap-1 rounded-md border border-border bg-paper px-2 py-0.5 text-[10px] font-mono text-muted hover:text-ink cursor-pointer"
+          >
+            ⌘K
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowStyleDrawer((prev) => !prev);
+              setShowCommentsDrawer(false);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              showStyleDrawer ? "bg-linen text-terracotta" : "text-muted hover:bg-linen hover:text-ink"
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Style</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryPreviewText(editorRef.current?.innerText || "");
+              setShowHistoryModal(true);
+              fetchHistoryLog();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">History</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCommentsDrawer((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              showCommentsDrawer
+                ? "bg-linen text-terracotta"
+                : "text-muted hover:bg-linen hover:text-ink"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Comments</span>
+            {comments.length > 0 && (
+              <span className="rounded-full bg-terracotta/15 text-terracotta px-1.5 py-0.2 text-[10px] font-semibold">
+                {comments.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
-      {/* Main 3-Panel Workspace */}
-      <div className="flex flex-1 flex-row overflow-hidden h-[calc(100vh-4rem)]">
+      {/* Main Workspace */}
+      <div className="flex flex-1 flex-row overflow-hidden relative">
+        {/* Desktop Left Outline Sidebar */}
+        {!isFocusMode && (
+          <aside className="hidden md:flex w-56 flex-col border-r border-border bg-paper/60 transition-colors duration-300 shrink-0">
+            {outlineContent}
+          </aside>
+        )}
 
-        {/* PANEL 1: Left Document Outline / History Panel (Desktop only) */}
-        <nav className="hidden md:flex w-56 flex-col border-r border-slate-100 bg-white p-4 space-y-4">
-          <div className="flex border-b border-slate-150 pb-1.5">
-            <button
-              onClick={() => setActiveTab("outline")}
-              className={`flex-1 text-center py-1 text-xs font-bold transition-all cursor-pointer ${activeTab === "outline" ? "text-crimson border-b-2 border-crimson" : "text-slate-400 hover:text-slate-700"
-                }`}
+        {/* Mobile Outline Drawer */}
+        <AnimatePresence>
+          {mobileOutlineOpen && (
+            <motion.div
+              initial={shouldReduceMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="fixed inset-0 z-40 bg-ink/40 backdrop-blur-xs md:hidden"
+              onClick={() => setMobileOutlineOpen(false)}
             >
-              Outline
-            </button>
-            <button
-              onClick={() => setActiveTab("history")}
-              className={`flex-1 text-center py-1 text-xs font-bold transition-all cursor-pointer ${activeTab === "history" ? "text-crimson border-b-2 border-crimson" : "text-slate-400 hover:text-slate-700"
-                }`}
-            >
-              History
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto min-h-0">
-            {activeTab === "outline" ? (
-              <div className="space-y-1">
-                {headings.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 italic p-2">
-                    Use headings (H1, H2, H3) to generate a document outline.
-                  </p>
-                ) : (
-                  headings.map((h, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => scrollToHeading(h.id)}
-                      className={`w-full text-left px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer hover:bg-slate-50 truncate ${
-                        h.level === "h1"
-                          ? "text-slate-900 font-bold pl-2"
-                          : h.level === "h2"
-                          ? "text-slate-700 pl-4"
-                          : "text-slate-500 pl-6 text-[11px]"
-                      }`}
-                    >
-                      {h.text}
-                    </button>
-                  ))
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="flex justify-between items-center px-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Activity Log</span>
-                  <button onClick={fetchHistoryLog} className="text-[9px] font-bold text-crimson hover:underline cursor-pointer">Reload</button>
+              <motion.aside
+                initial={shouldReduceMotion ? false : { x: "-100%" }}
+                animate={{ x: 0 }}
+                exit={{ x: "-100%" }}
+                transition={{ duration: 0.25, ease: easeCurve }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-64 h-full bg-canvas border-r border-border shadow-xl flex flex-col"
+              >
+                <div className="flex items-center justify-between px-3 py-3 border-b border-border">
+                  <span className="text-xs font-semibold text-ink">Document Outline</span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileOutlineOpen(false)}
+                    aria-label="Close outline"
+                    className="p-1 rounded-md text-muted hover:bg-linen hover:text-ink cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
-                {groupedHistoryOps.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 italic p-2">No editing logs found.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {groupedHistoryOps.slice(0, 30).map((entry, idx) => (
-                      <div key={idx} className="bg-slate-50 border border-slate-100 rounded-lg p-2 text-[10px] text-slate-600">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-bold text-slate-700 truncate max-w-22.5">{entry.userName}</span>
-                          <span className="text-[8px] text-slate-400">{entry.time}</span>
-                        </div>
-                        <p className="leading-snug">
-                          {entry.opType === "insert" ? (
-                            entry.isNewline ? (
-                              <>
-                                Inserted <span className="font-semibold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 text-[10px]">
-                                  {entry.count > 1 ? `${entry.count} Newlines (↵)` : "Newline (↵)"}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                Inserted <span className="font-mono font-medium bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-800 text-[10px] max-w-full inline-block break-words whitespace-pre-wrap leading-relaxed">&quot;{entry.text}&quot;</span>
-                              </>
-                            )
-                          ) : (
-                            <span className="text-slate-500">Deleted {entry.count} character{entry.count > 1 ? "s" : ""}</span>
-                          )}
-                        </p>
-                      </div>
+                <div className="flex-1 overflow-y-auto">{outlineContent}</div>
+              </motion.aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Center Cream Canvas + White Document Card (~720px) */}
+        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-8 sm:py-12 flex flex-col items-center">
+          <div
+            ref={docCardRef}
+            data-theme={docStyle.theme}
+            data-font={docStyle.font}
+            style={{
+              maxWidth:
+                docStyle.width === "narrow"
+                  ? "600px"
+                  : docStyle.width === "wide"
+                  ? "880px"
+                  : "720px",
+              fontSize: textSize === "s" ? "14px" : textSize === "l" ? "18px" : "16px",
+              transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
+              transformOrigin: "top center",
+            }}
+            className="doc-surface print-doc-card w-full border rounded-2xl shadow-[0_8px_30px_rgba(37,37,34,0.06)] px-6 sm:px-14 py-10 sm:py-14 min-h-[74vh] flex flex-col relative"
+          >
+            {/* Loading Skeleton Shimmer */}
+            {!fullDoc && !doc.content && (
+              <div className="space-y-4 mb-8" aria-hidden="true">
+                <div className="h-3 w-40 rounded skeleton-shimmer" />
+                <div className="h-9 w-3/4 rounded-lg skeleton-shimmer" />
+                <div className="h-4 w-full rounded skeleton-shimmer mt-6" />
+                <div className="h-4 w-5/6 rounded skeleton-shimmer" />
+                <div className="h-4 w-2/3 rounded skeleton-shimmer" />
+              </div>
+            )}
+
+            {/* Small Uppercase Tag + Large Serif Doc Title */}
+            <div className="mb-8">
+              <div className="doc-tag-accent text-[11px] font-mono uppercase tracking-[0.14em] font-medium mb-2.5 select-none">
+                {(doc.category || "WORKSPACE").toUpperCase()} · {readTime} MIN READ
+              </div>
+              <input
+                type="text"
+                value={title}
+                disabled={userRole === "viewer"}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  onUpdateTitle(doc.id, e.target.value);
+                }}
+                aria-label="Document title"
+                placeholder="Untitled document"
+                className="doc-title-input w-full font-serif-display text-3xl sm:text-[2.5rem] leading-[1.15] bg-transparent border-0 focus:outline-hidden placeholder:opacity-45"
+              />
+            </div>
+
+            {/* Floating Selection Toolbar */}
+            <AnimatePresence>
+              {floatingToolbar && userRole !== "viewer" && (
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.92, y: 4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={{ duration: 0.16, ease: easeCurve }}
+                  style={{ top: floatingToolbar.top, left: floatingToolbar.left }}
+                  className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-border bg-canvas shadow-lg px-1.5 py-1"
+                >
+                  {[
+                    { label: "B", title: "Bold", cmd: "bold", val: "", cls: "font-bold" },
+                    { label: "I", title: "Italic", cmd: "italic", val: "", cls: "italic" },
+                    { label: "U", title: "Underline", cmd: "underline", val: "", cls: "underline" },
+                    { label: "H1", title: "Heading 1", cmd: "formatBlock", val: "h1", cls: "font-semibold" },
+                    { label: "H2", title: "Heading 2", cmd: "formatBlock", val: "h2", cls: "font-semibold" },
+                  ].map((item, idx) => (
+                    <motion.button
+                      key={item.title}
+                      type="button"
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 2 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: shouldReduceMotion ? 0 : idx * 0.02, duration: 0.14 }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        applyFormat(item.cmd, item.val);
+                        setFloatingToolbar(null);
+                      }}
+                      title={item.title}
+                      className={`px-2 py-1 rounded-lg text-xs text-ink hover:bg-linen transition-colors cursor-pointer ${item.cls}`}
+                    >
+                      {item.label}
+                    </motion.button>
+                  ))}
+                  <div className="h-3.5 w-px bg-border mx-0.5" />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setShowCommentsDrawer(true);
+                      setFloatingToolbar(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-terracotta hover:bg-linen transition-colors cursor-pointer"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    <span>Comment</span>
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Slash Command Menu */}
+            <AnimatePresence>
+              {slashMenu && userRole !== "viewer" && (
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.94 }}
+                  transition={{ duration: 0.16, ease: easeCurve }}
+                  style={{ top: slashMenu.top, left: slashMenu.left }}
+                  className="absolute z-30 w-52 rounded-xl border border-border bg-canvas shadow-xl p-1.5"
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Insert block
+                  </div>
+                  {[
+                    { label: "Heading 1", cmd: "formatBlock", val: "h1", tag: "H1" },
+                    { label: "Heading 2", cmd: "formatBlock", val: "h2", tag: "H2" },
+                    { label: "Heading 3", cmd: "formatBlock", val: "h3", tag: "H3" },
+                    { label: "Bulleted list", cmd: "insertUnorderedList", val: "", tag: "•" },
+                    { label: "Checklist", cmd: "__checklist__", val: "", tag: "☑" },
+                    { label: "Table (3×3)", cmd: "__table__", val: "", tag: "⊞" },
+                    { label: "Code block", cmd: "formatBlock", val: "pre", tag: "</>" },
+                    { label: "Quote", cmd: "__quote__", val: "", tag: "❝" },
+                    { label: "Divider", cmd: "__divider__", val: "", tag: "—" },
+                    { label: "Image", cmd: "__image__", val: "", tag: "IMG" },
+                  ].map((item, idx) => (
+                    <motion.button
+                      key={item.label}
+                      type="button"
+                      initial={shouldReduceMotion ? false : { opacity: 0, x: -4 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ delay: shouldReduceMotion ? 0 : idx * 0.02, duration: 0.14 }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (item.cmd === "__image__") {
+                          setSlashMenu(null);
+                          imageInputRef.current?.click();
+                          return;
+                        }
+                        if (item.cmd === "__checklist__") {
+                          insertRichBlock('<div class="crdt-checklist"><label><input type="checkbox" /> <span>To-do item</span></label></div>', true);
+                          return;
+                        }
+                        if (item.cmd === "__table__") {
+                          insertRichBlock('<table><thead><tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr></thead><tbody><tr><td>Item 1</td><td>Details</td><td>Status</td></tr><tr><td>Item 2</td><td>Details</td><td>Status</td></tr></tbody></table>', true);
+                          return;
+                        }
+                        if (item.cmd === "__quote__") {
+                          insertRichBlock('<blockquote>Write a quote or callout here...</blockquote>', true);
+                          return;
+                        }
+                        if (item.cmd === "__divider__") {
+                          insertRichBlock('<hr />', true);
+                          return;
+                        }
+                        applySlashCommand(item.cmd, item.val);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-ink hover:bg-linen transition-colors cursor-pointer"
+                    >
+                      <span>{item.label}</span>
+                      <span className="font-mono text-[10px] text-muted">{item.tag}</span>
+                    </motion.button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* @Mentions Popover (Trie-backed) */}
+            <AnimatePresence>
+              {mentionMenu && userRole !== "viewer" && (
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.94 }}
+                  transition={{ duration: 0.14, ease: easeCurve }}
+                  style={{ top: mentionMenu.top, left: mentionMenu.left }}
+                  className="absolute z-30 w-56 rounded-xl border border-border bg-canvas shadow-xl p-1.5"
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted flex items-center gap-1">
+                    <AtSign className="h-3 w-3" /> Mention collaborator
+                  </div>
+                  {mentionMenu.items.map((email) => (
+                    <button
+                      key={email}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertMentionAtCaret(email)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-ink hover:bg-linen transition-colors cursor-pointer truncate"
+                    >
+                      {email}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Upload Status / Error Banner */}
+            {(uploadingImage || imageError) && (
+              <div
+                className={`mb-4 rounded-xl px-3.5 py-2 text-xs font-medium border ${
+                  imageError
+                    ? "bg-danger/10 border-danger/25 text-danger"
+                    : "bg-paper border-border text-muted"
+                }`}
+              >
+                {imageError || "Uploading image to CloudWeave..."}
+              </div>
+            )}
+
+            {/* Floating Image Block Controls (Resize, Align, Caption, Delete) */}
+            <AnimatePresence>
+              {selectedImage && userRole !== "viewer" && (
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.96, y: 4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.16, ease: easeCurve }}
+                  style={{ top: selectedImage.top }}
+                  className="absolute left-6 right-6 z-30 rounded-xl border border-border bg-canvas shadow-xl p-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  {/* Resize Presets */}
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-mono uppercase text-muted mr-1">Width</span>
+                    {[25, 50, 75, 100].map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => updateSelectedImage({ width: w })}
+                        className={`px-2 py-1 rounded-md text-[11px] font-mono transition-colors cursor-pointer ${
+                          selectedImage.width === w
+                            ? "bg-terracotta text-white"
+                            : "bg-paper text-ink hover:bg-linen"
+                        }`}
+                      >
+                        {w}%
+                      </button>
                     ))}
                   </div>
-                )}
-              </div>
-            )}
-          </div>
 
-          <div className="border-t border-slate-100 pt-4 mt-auto">
-            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-2">Shortcuts</p>
-            <div className="text-[10px] text-slate-500 space-y-1.5 font-medium">
-              <div className="flex justify-between"><span>Bold:</span><kbd className="bg-slate-100 px-1 rounded">Ctrl+B</kbd></div>
-              <div className="flex justify-between"><span>Italic:</span><kbd className="bg-slate-100 px-1 rounded">Ctrl+I</kbd></div>
-              <div className="flex justify-between font-bold text-crimson"><span>Add Comment:</span><span>Select text</span></div>
-            </div>
-          </div>
-        </nav>
+                  {/* Alignment */}
+                  <div className="flex items-center gap-1 border-l border-border pl-2">
+                    {[
+                      { id: "left" as const, icon: AlignLeft, label: "Align left" },
+                      { id: "center" as const, icon: AlignCenter, label: "Align center" },
+                      { id: "right" as const, icon: AlignRight, label: "Align right" },
+                    ].map((a) => {
+                      const Icon = a.icon;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => updateSelectedImage({ align: a.id })}
+                          aria-label={a.label}
+                          className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                            selectedImage.align === a.id
+                              ? "bg-terracotta text-white"
+                              : "text-muted hover:bg-linen hover:text-ink"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
 
-        {/* PANEL 2: Center Editor Canvas */}
-        <main className="flex-1 overflow-y-auto px-4 md:px-8 py-8 flex flex-col items-center">
-          {/* Format Control Bar floating above sheet */}
-          <div className={`flex items-center gap-1 bg-white border border-slate-150 rounded-xl px-2 py-1.5 shadow-md shadow-slate-100 mb-6 sticky top-0 z-10 w-full max-w-2xl select-none ${userRole === "viewer" ? "pointer-events-none opacity-50" : ""}`}>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("bold")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
-              title="Bold"
-            >
-              <Bold className="h-4 w-4" />
-            </button>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("italic")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
-              title="Italic"
-            >
-              <Italic className="h-4 w-4" />
-            </button>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("underline")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
-              title="Underline"
-            >
-              <Underline className="h-4 w-4" />
-            </button>
-            
-            <div className="h-4 w-px bg-slate-200 mx-1" />
+                  {/* Caption Input */}
+                  <input
+                    type="text"
+                    placeholder="Add caption..."
+                    value={selectedImage.caption}
+                    onChange={(e) => updateSelectedImage({ caption: e.target.value })}
+                    className="flex-1 min-w-[140px] rounded-lg border border-border bg-paper px-2.5 py-1 text-xs text-ink outline-hidden focus:border-terracotta"
+                  />
 
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("formatBlock", "h1")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer font-extrabold text-xs px-2"
-              title="Heading 1"
-            >
-              <Heading1 className="h-4 w-4" />
-            </button>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("formatBlock", "h2")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer font-bold text-xs px-2"
-              title="Heading 2"
-            >
-              <Heading2 className="h-4 w-4" />
-            </button>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("formatBlock", "h3")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer font-semibold text-xs px-2"
-              title="Heading 3"
-            >
-              H3
-            </button>
-            <button 
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyFormat("insertUnorderedList")}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
-              title="Bulleted List"
-            >
-              <List className="h-4 w-4" />
-            </button>
+                  <button
+                    type="button"
+                    onClick={removeSelectedImage}
+                    aria-label="Remove image"
+                    className="p-1.5 rounded-md text-muted hover:bg-danger/10 hover:text-danger transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-            <div className="h-4 w-px bg-slate-200 mx-1" />
-
-            {selectedText && (
-              <div className="flex items-center gap-1.5 text-xs text-crimson font-bold bg-crimson-light px-2.5 py-1 rounded-lg animate-pulse-glow">
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>Attach Comment</span>
-              </div>
-            )}
-          </div>
-
-          {/* Actual Document Sheet */}
-          <div
-            className="w-full max-w-2xl bg-white border border-slate-100 shadow-xl rounded-2xl px-12 py-16 flex-1 min-h-[70vh] flex flex-col relative"
-          >
             {/* Editor Canvas Container */}
             <div
               ref={editorRef}
@@ -1268,219 +2406,542 @@ export default function EditorPreview({
               suppressContentEditableWarning
               spellCheck
               dir="ltr"
-              onInput={handleInput}
+              onInput={() => handleInput()}
               onMouseUp={handleMouseUp}
-              onKeyUp={handleMouseUp}
+              onKeyUp={handleEditorKeyUp}
               onKeyDown={handleKeyDown}
-              data-placeholder="Start typing your ideas here..."
-              className="editor-canvas outline-hidden prose prose-slate max-w-none text-slate-700 text-sm leading-relaxed flex-1 min-h-[300px] whitespace-pre-wrap break-words"
+              onClick={handleEditorClick}
+              onDragOver={(e) => {
+                if (userRole !== "viewer" && e.dataTransfer?.types?.includes("Files")) {
+                  e.preventDefault();
+                  setIsDraggingImage(true);
+                }
+              }}
+              onDragLeave={() => setIsDraggingImage(false)}
+              onDrop={handleEditorDrop}
+              onPaste={handleEditorPaste}
+              data-placeholder="Start writing your thoughts here, or type '/' for commands..."
+              className={`editor-canvas outline-hidden max-w-none text-base flex-1 min-h-[340px] whitespace-pre-wrap break-words rounded-xl transition-colors ${
+                isDraggingImage ? "ring-2 ring-terracotta/50 bg-paper/50" : ""
+              }`}
             />
 
-            {/* Real-time Collaborative Cursors Overlay */}
-            {Object.entries(cursorCoords).map(([uid, c]) => (
-              <div
-                key={uid}
-                className="absolute pointer-events-none transition-all duration-100 z-10"
-                style={{
-                  top: `${c.top + 64}px`, // Offset top padding of parent
-                  left: `${c.left + 48}px`, // Offset left padding of parent
-                }}
-              >
-                {/* Caret Vertical Line */}
-                <div
-                  className="w-0.5 h-4.5 animate-pulse"
-                  style={{ backgroundColor: c.color }}
-                />
-                {/* Floating Name Label */}
-                <div
-                  className="absolute -top-4 left-0 text-[8px] font-bold px-1 py-0.5 rounded text-white whitespace-nowrap shadow-xs select-none"
-                  style={{ backgroundColor: c.color }}
+            {/* Real-time Collaborative Cursors Overlay (smooth spring movement + 2s inactivity label fade) */}
+            {Object.entries(cursorCoords).map(([uid, c]) => {
+              const cursorColor = getCursorColor(uid);
+              const isLabelVisible = activeCursorLabels[uid] !== false;
+              return (
+                <motion.div
+                  key={uid}
+                  className="absolute top-0 left-0 pointer-events-none z-10"
+                  initial={false}
+                  animate={{
+                    x: c.left + 56,
+                    y: c.top + 168,
+                  }}
+                  transition={
+                    shouldReduceMotion
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 380, damping: 32, mass: 0.6 }
+                  }
                 >
-                  {c.name.split("@")[0]}
-                </div>
-              </div>
-            ))}
+                  <div
+                    className="w-0.5 h-5 rounded-full"
+                    style={{ backgroundColor: cursorColor }}
+                  />
+                  <motion.div
+                    initial={false}
+                    animate={{ opacity: isLabelVisible ? 1 : 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="absolute -top-5 left-0 text-[10px] font-medium px-1.5 py-0.5 rounded-md text-white whitespace-nowrap shadow-xs select-none"
+                    style={{ backgroundColor: cursorColor }}
+                  >
+                    {c.name.split("@")[0]}
+                  </motion.div>
+                </motion.div>
+              );
+            })}
 
             {/* Local Autocomplete Ghost Suggestion */}
             {activeSuggestion && (
               <span
-                className="absolute pointer-events-none text-slate-400/50 text-sm leading-relaxed select-none font-normal z-10 whitespace-pre italic"
+                className="absolute pointer-events-none text-muted/60 text-base leading-relaxed select-none font-normal z-10 whitespace-pre italic"
                 style={{
-                  top: `${activeSuggestion.top + 64}px`,
-                  left: `${activeSuggestion.left + 48}px`,
+                  top: `${activeSuggestion.top + 168}px`,
+                  left: `${activeSuggestion.left + 56}px`,
                 }}
               >
                 {activeSuggestion.suffix}
-                <span className="ml-1.5 inline-flex items-center gap-0.5 px-1 py-px rounded bg-slate-100 text-[8px] font-bold text-slate-400 border border-slate-200 select-none uppercase tracking-wide not-italic">
+                <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-linen text-[9px] font-mono font-medium text-muted border border-border select-none uppercase tracking-wide not-italic">
                   Tab
                 </span>
               </span>
             )}
-
-            {/* Document Bottom Footer */}
-            <div className="border-t border-slate-100 pt-6 mt-8 flex justify-between items-center text-[11px] text-slate-400 select-none">
-              <span>
-                {collaborators.length > 0
-                  ? `Editing with: ${collaborators.map(c => c.userName.split("@")[0]).join(", ")}`
-                  : "Private session (no other editors connected)"}
-              </span>
-              <span>Cloud Sync Active</span>
-            </div>
           </div>
         </main>
 
-        {/* PANEL 3: Right Collaborators & Comments */}
-        <aside className="hidden lg:flex w-72 flex-col border-l border-slate-100 bg-white p-4 space-y-6 overflow-y-auto">
-
-          {/* Active Collaborators list */}
-          <div>
-            <div className="flex items-center justify-between mb-3 border-b border-slate-50 pb-2">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                <Users className="h-3 w-3" /> Active Editors
-              </span>
-              <span className={`inline-flex h-2 w-2 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-red-500 animate-pulse"}`} />
-            </div>
-            <div className="space-y-2">
-              {collaborators.length === 0 ? (
-                <p className="text-[11px] text-slate-400 italic p-1">No other active editors</p>
-              ) : (
-                collaborators.map((c) => {
-                  const initials = c.userName.substring(0, 2).toUpperCase();
-                  return (
-                    <div key={c.userID} className="flex items-center gap-2 px-1 py-0.5">
-                      <div
-                        className="h-6.5 w-6.5 rounded-full text-white font-extrabold text-[9px] flex items-center justify-center select-none"
-                        style={{ backgroundColor: c.color }}
-                      >
-                        {initials}
-                      </div>
-                      <div className="flex flex-col">
-                        <span className="text-[11px] font-bold text-slate-800 leading-none truncate max-w-37.5">{c.userName.split("@")[0]}</span>
-                        <span className="text-[9px] text-slate-400 mt-0.5">Active now</span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Comments System */}
-          <div>
-            <div className="flex items-center justify-between mb-3 border-b border-slate-50 pb-2">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Discussion</span>
-              <div className="flex items-center gap-2">
-                <span className="text-[9px] font-bold text-slate-400">{comments.length} Comments</span>
-                {comments.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearAllComments}
-                    className="text-[9px] font-medium text-slate-400 hover:text-red-500 transition-colors cursor-pointer"
-                  >
-                    Clear all
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Comment Insertion Box */}
-            <form onSubmit={handleAddComment} className="mb-4 bg-slate-50 border border-slate-100 rounded-xl p-2.5 space-y-2">
-              {selectedText ? (
-                <div className="bg-white border-l-2 border-crimson p-1.5 rounded text-[10px] text-slate-500 mb-1 max-h-12 overflow-hidden truncate flex justify-between items-center">
-                  <span className="truncate">&quot;{selectedText}&quot;</span>
-                  <button type="button" onClick={() => setSelectedText("")} className="text-slate-400 hover:text-slate-600 text-xs ml-1 cursor-pointer">✕</button>
+        {/* Collapsible Style Panel (Craft-style per-doc + per-user controls) */}
+        <AnimatePresence>
+          {showStyleDrawer && (
+            <motion.aside
+              initial={shouldReduceMotion ? false : { x: 24, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={shouldReduceMotion ? { opacity: 0 } : { x: 24, opacity: 0 }}
+              transition={{ duration: 0.22, ease: easeCurve }}
+              className="w-72 border-l border-border bg-canvas p-4 flex flex-col overflow-y-auto shrink-0 z-20 space-y-6"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-border">
+                <div>
+                  <div className="text-xs font-semibold text-ink">Document Style</div>
+                  <div className="text-[10px] text-muted">
+                    {userRole === "viewer" ? "Read-only (viewer)" : "Synced live to collaborators"}
+                  </div>
                 </div>
-              ) : (
-                <div className="text-[9px] text-slate-400 italic mb-1">
-                  Select text on the page to quote it in a comment.
-                </div>
-              )}
-              <textarea
-                placeholder="Type a comment..."
-                value={newCommentText}
-                onChange={(e) => setNewCommentText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    handleAddComment(e);
-                  }
-                }}
-                className="w-full bg-white border border-slate-200/80 rounded-lg p-2 text-xs text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-crimson focus:border-crimson"
-                rows={2}
-              />
-              <div className="flex justify-between items-center">
-                <span className="text-[9px] text-slate-400">Ctrl+Enter to post</span>
                 <button
-                  type="submit"
-                  disabled={!newCommentText.trim()}
-                  className="bg-crimson hover:bg-crimson-hover disabled:opacity-50 text-white px-3 py-1 rounded-lg text-[10px] font-bold shadow-xs cursor-pointer"
+                  type="button"
+                  onClick={() => setShowStyleDrawer(false)}
+                  aria-label="Close style panel"
+                  className="p-1 rounded-md text-muted hover:bg-linen hover:text-ink cursor-pointer"
                 >
-                  Comment
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            </form>
 
-            {/* Comment Threads */}
-            <div className="space-y-3 max-h-[35vh] overflow-y-auto pr-1">
-              {comments.length === 0 ? (
-                <div className="text-center py-6 px-3 bg-slate-50/60 rounded-xl border border-dashed border-slate-200">
-                  <MessageSquare className="h-4 w-4 mx-auto mb-1.5 text-slate-300" />
-                  <p className="text-[11px] font-semibold text-slate-500">No discussion yet</p>
-                  <p className="text-[9px] text-slate-400 mt-0.5 leading-normal">
-                    Select text in the editor to quote it, or type above to add a comment.
-                  </p>
+              {/* 6 Curated Themes (Per-doc) */}
+              <div className={userRole === "viewer" ? "pointer-events-none opacity-60" : ""}>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-2.5">
+                  Theme
                 </div>
-              ) : (
-                comments.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-3 bg-slate-50/70 border border-slate-100 rounded-xl hover:border-slate-200 transition-colors group relative"
-                  >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <div className="flex items-center gap-2">
-                        <div className={`h-5 w-5 rounded-full ${c.color} text-white font-extrabold text-[8px] flex items-center justify-center select-none`}>
-                          {c.avatar}
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-[10px] font-bold text-slate-800">{c.author}</span>
-                          <span className="text-[8px] text-slate-400">{formatCommentDisplayTime(c)}</span>
-                        </div>
-                      </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: "paper" as const, label: "Paper", bg: "#FFFFFF", fg: "#252522" },
+                    { id: "midnight" as const, label: "Midnight", bg: "#18171B", fg: "#F2F0EC" },
+                    { id: "sepia" as const, label: "Sepia", bg: "#F6EFE2", fg: "#3A2E21" },
+                    { id: "sage" as const, label: "Sage", bg: "#F4F6F0", fg: "#2B2F26" },
+                    { id: "terracotta" as const, label: "Terracotta", bg: "#FBF4F1", fg: "#2E1D1A" },
+                    { id: "mono" as const, label: "Mono", bg: "#F7F7F7", fg: "#1A1A1A" },
+                  ].map((t) => {
+                    const active = docStyle.theme === t.id;
+                    return (
                       <button
+                        key={t.id}
                         type="button"
-                        onClick={() => handleDeleteComment(c.id)}
-                        title="Delete comment"
-                        className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-500 transition-all p-1 rounded-md cursor-pointer"
+                        onClick={() => updateDocStyle({ theme: t.id })}
+                        className={`rounded-xl border p-2 text-center transition-all cursor-pointer ${
+                          active
+                            ? "border-terracotta ring-2 ring-terracotta/25"
+                            : "border-border hover:border-muted"
+                        }`}
+                        style={{ backgroundColor: t.bg, color: t.fg }}
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <div className="text-[11px] font-semibold">{t.label}</div>
                       </button>
-                    </div>
-                    {c.rangeText && (
-                      <div className="bg-white border-l-2 border-crimson/70 text-[9px] text-slate-500 px-2 py-1 rounded truncate mb-1.5 italic">
-                        &quot;{c.rangeText}&quot;
-                      </div>
-                    )}
-                    <p className="text-[10.5px] text-slate-600 leading-normal whitespace-pre-wrap">{c.text}</p>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+                    );
+                  })}
+                </div>
+              </div>
 
-        </aside>
+              {/* 4 Fonts (Per-doc) */}
+              <div className={userRole === "viewer" ? "pointer-events-none opacity-60" : ""}>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-2.5">
+                  Typography
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: "serif" as const, label: "Serif", sub: "Lora", cls: "font-serif-body" },
+                    { id: "sans" as const, label: "Sans", sub: "DM Sans", cls: "font-sans" },
+                    { id: "mono" as const, label: "Mono", sub: "JetBrains", cls: "font-mono" },
+                    { id: "display" as const, label: "Display", sub: "DM Serif", cls: "font-serif-display" },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => updateDocStyle({ font: f.id })}
+                      className={`rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                        docStyle.font === f.id
+                          ? "border-terracotta bg-paper text-ink"
+                          : "border-border bg-canvas text-muted hover:text-ink"
+                      }`}
+                    >
+                      <div className={`text-sm font-medium ${f.cls}`}>{f.label}</div>
+                      <div className="text-[10px] text-muted">{f.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Page Width (Per-doc) */}
+              <div className={userRole === "viewer" ? "pointer-events-none opacity-60" : ""}>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-2.5">
+                  Page Width
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 bg-paper p-1 rounded-xl border border-border">
+                  {(["narrow", "normal", "wide"] as const).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => updateDocStyle({ width: w })}
+                      className={`py-1.5 rounded-lg text-[11px] font-medium capitalize transition-colors cursor-pointer ${
+                        docStyle.width === w ? "bg-canvas text-ink shadow-xs" : "text-muted hover:text-ink"
+                      }`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Per-User Reading Comfort (localStorage only) */}
+              <div className="border-t border-border pt-4 space-y-4">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-2">
+                    Your Text Size
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 bg-paper p-1 rounded-xl border border-border">
+                    {(["s", "m", "l"] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => handleUserTextSizeChange(sz)}
+                        className={`py-1.5 rounded-lg text-xs font-semibold uppercase transition-colors cursor-pointer ${
+                          textSize === sz ? "bg-canvas text-ink shadow-xs" : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
+
+        {/* Collapsible Comments Drawer */}
+        <AnimatePresence>
+          {showCommentsDrawer && (
+            <motion.aside
+              initial={shouldReduceMotion ? false : { x: 24, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={shouldReduceMotion ? { opacity: 0 } : { x: 24, opacity: 0 }}
+              transition={{ duration: 0.22, ease: easeCurve }}
+              className="w-80 border-l border-border bg-canvas p-4 flex flex-col overflow-y-auto shrink-0 z-20"
+            >
+              <div className="flex items-center justify-between mb-4 pb-3 border-b border-border">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-ink">Comments</span>
+                  <span className="text-[11px] text-muted">({comments.length})</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {comments.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAllComments}
+                      className="text-[11px] font-medium text-muted hover:text-danger transition-colors cursor-pointer"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCommentsDrawer(false)}
+                    aria-label="Close comments"
+                    className="p-1 rounded-md text-muted hover:bg-linen hover:text-ink cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Collaborators */}
+              <div className="mb-5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted flex items-center gap-1">
+                    <Users className="h-3 w-3" /> Active now
+                  </span>
+                  <span className={`h-2 w-2 rounded-full ${wsConnected ? "bg-sage" : "bg-danger"}`} />
+                </div>
+                {collaborators.length === 0 ? (
+                  <p className="text-xs text-muted italic">Only you are viewing this document.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {collaborators.map((c) => (
+                      <div key={c.userID} className="flex items-center gap-2 text-xs">
+                        <span
+                          className="h-5 w-5 rounded-full text-white text-[9px] font-semibold flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: getCursorColor(c.userID) }}
+                        >
+                          {c.userName.substring(0, 2).toUpperCase()}
+                        </span>
+                        <span className="text-ink font-medium truncate">{c.userName.split("@")[0]}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* New Comment Form */}
+              <form onSubmit={handleAddComment} className="mb-4 bg-paper border border-border rounded-xl p-3 space-y-2">
+                {selectedText ? (
+                  <div className="bg-canvas border-l-2 border-terracotta px-2 py-1 rounded text-[11px] text-muted flex justify-between items-center">
+                    <span className="truncate italic">&quot;{selectedText}&quot;</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedText("")}
+                      aria-label="Clear quoted text"
+                      className="text-muted hover:text-ink ml-1 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted">
+                    Select text in the document to quote it.
+                  </p>
+                )}
+                <textarea
+                  placeholder="Write a comment..."
+                  value={newCommentText}
+                  onChange={(e) => setNewCommentText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      handleAddComment(e);
+                    }
+                  }}
+                  className="w-full bg-canvas border border-border rounded-lg p-2 text-xs text-ink focus:outline-hidden focus:border-terracotta"
+                  rows={2}
+                />
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] text-muted">Ctrl+Enter to post</span>
+                  <button
+                    type="submit"
+                    disabled={!newCommentText.trim()}
+                    className="bg-terracotta hover:bg-terracotta-hover disabled:opacity-50 text-white px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors"
+                  >
+                    Post
+                  </button>
+                </div>
+              </form>
+
+              {/* Open / Resolved Filter Tabs */}
+              <div className="flex items-center gap-1 bg-paper p-1 rounded-lg border border-border mb-3">
+                {(["open", "resolved"] as const).map((tab) => {
+                  const count = comments.filter((c) => (tab === "resolved" ? c.resolved : !c.resolved)).length;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setCommentFilter(tab)}
+                      className={`flex-1 py-1 rounded-md text-[11px] font-medium capitalize transition-colors cursor-pointer ${
+                        commentFilter === tab ? "bg-canvas text-ink shadow-xs" : "text-muted hover:text-ink"
+                      }`}
+                    >
+                      {tab} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Comment Threads */}
+              <div className="space-y-2.5 flex-1 overflow-y-auto">
+                {comments.filter((c) => (commentFilter === "resolved" ? c.resolved : !c.resolved)).length === 0 ? (
+                  <div className="text-center py-6 px-3 bg-paper rounded-xl border border-dashed border-border">
+                    <MessageSquare className="h-4 w-4 mx-auto mb-1.5 text-muted" />
+                    <p className="text-xs font-medium text-ink">
+                      {commentFilter === "resolved" ? "No resolved comments" : "No open comments"}
+                    </p>
+                    <p className="text-[11px] text-muted mt-0.5">
+                      Start a conversation with your collaborators.
+                    </p>
+                  </div>
+                ) : (
+                  comments
+                    .filter((c) => (commentFilter === "resolved" ? c.resolved : !c.resolved))
+                    .map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-3 bg-paper border border-border rounded-xl group relative space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <div className="h-5 w-5 rounded-full bg-terracotta text-white font-semibold text-[9px] flex items-center justify-center select-none">
+                              {c.avatar}
+                            </div>
+                            <div>
+                              <div className="text-xs font-semibold text-ink leading-none">{c.author}</div>
+                              <div className="text-[10px] text-muted mt-0.5">{formatCommentDisplayTime(c)}</div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleResolveComment(c.id)}
+                              title={c.resolved ? "Reopen thread" : "Resolve thread"}
+                              className="text-muted hover:text-sage-text p-1 rounded cursor-pointer transition-colors"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteComment(c.id)}
+                              aria-label="Delete comment"
+                              className="opacity-0 group-hover:opacity-100 text-muted hover:text-danger transition-opacity p-1 rounded cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {c.rangeText && (
+                          <div className="bg-canvas border-l-2 border-terracotta/70 text-[11px] text-muted px-2 py-1 rounded truncate italic">
+                            &quot;{c.rangeText}&quot;
+                          </div>
+                        )}
+                        <p className="text-xs text-ink/90 leading-relaxed whitespace-pre-wrap">{c.text}</p>
+
+                        {/* Replies */}
+                        {c.replies && c.replies.length > 0 && (
+                          <div className="pl-3 border-l border-border space-y-2 pt-1">
+                            {c.replies.map((r) => (
+                              <div key={r.id} className="text-[11px]">
+                                <span className="font-semibold text-ink">{r.author}: </span>
+                                <span className="text-ink/85">{r.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {replyingToId === c.id ? (
+                          <div className="flex gap-1.5 pt-1">
+                            <input
+                              type="text"
+                              value={replyText}
+                              onChange={(e) => setReplyText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleAddReply(c.id);
+                                }
+                              }}
+                              placeholder="Write a reply..."
+                              className="flex-1 rounded-lg border border-border bg-canvas px-2 py-1 text-[11px] text-ink outline-hidden focus:border-terracotta"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleAddReply(c.id)}
+                              className="rounded-lg bg-terracotta text-white px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
+                            >
+                              Reply
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyingToId(c.id);
+                              setReplyText("");
+                            }}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-muted hover:text-ink cursor-pointer"
+                          >
+                            <Reply className="h-3 w-3" />
+                            <span>Reply</span>
+                          </button>
+                        )}
+                      </div>
+                    ))
+                )}
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
       </div>
 
-      {showShareModal && fullDoc && (
-        <ShareModal
-          document={fullDoc}
-          onClose={() => setShowShareModal(false)}
-          onUpdateDocument={(updated) => {
-            setFullDoc(updated);
-            doc.isShared = updated.public_sharing_enabled;
-          }}
-        />
-      )}
-    </div>
+      {/* Word Count + Zoom Footer */}
+      <footer className="flex h-9 w-full items-center justify-between border-t border-border bg-canvas/90 px-4 sm:px-6 text-[11px] text-muted select-none transition-colors duration-300">
+        <div className="flex items-center gap-3">
+          <span>{wordCount} {wordCount === 1 ? "word" : "words"}</span>
+          <span aria-hidden="true">·</span>
+          <span>{readTime} min read</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(75, z - 10))}
+            aria-label="Zoom out"
+            className="p-1 rounded hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <span className="font-mono text-[11px] text-ink min-w-[38px] text-center">{zoom}%</span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(150, z + 10))}
+            aria-label="Zoom in"
+            className="p-1 rounded hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <div className="h-3.5 w-px bg-border mx-1" />
+          <button
+            type="button"
+            onClick={() => setIsFocusMode((prev) => !prev)}
+            aria-label={isFocusMode ? "Exit focus mode" : "Enter focus mode"}
+            title={isFocusMode ? "Show outline" : "Focus mode"}
+            className="p-1 rounded hover:bg-linen hover:text-ink transition-colors cursor-pointer"
+          >
+            {isFocusMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </footer>
+
+      <AnimatePresence>
+        {showShareModal && fullDoc && (
+          <ShareModal
+            document={fullDoc}
+            collaborators={collaborators}
+            onClose={() => setShowShareModal(false)}
+            onUpdateDocument={(updated) => {
+              setFullDoc(updated);
+              doc.isShared = updated.public_sharing_enabled;
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showHistoryModal && (
+          <VersionHistoryModal
+            docTitle={title}
+            entries={groupedHistoryOps}
+            currentPlainText={historyPreviewText}
+            userRole={userRole}
+            onClose={() => setShowHistoryModal(false)}
+            onReload={fetchHistoryLog}
+            onRestoreVersion={(snippetText) => {
+              if (!editorRef.current || userRole === "viewer") return;
+              editorRef.current.innerHTML = formatCRDTToHTML(snippetText);
+              handleInput();
+            }}
+          />
+        )}
+      </AnimatePresence>
+      <CommandPalette
+        isOpen={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        documents={[{ id: doc.id, title }]}
+        onSelectDoc={() => {}}
+        onExportMarkdown={() => exportDocumentAsMarkdown(title, editorRef.current?.innerHTML || "")}
+        onExportPDF={() => exportDocumentAsPDF()}
+        onOpenHistory={() => {
+          setHistoryPreviewText(editorRef.current?.innerText || "");
+          setShowHistoryModal(true);
+          fetchHistoryLog();
+        }}
+        onOpenShare={() => setShowShareModal(true)}
+      />
+    </motion.div>
   );
 }
 
@@ -1494,8 +2955,14 @@ function sanitizeHTML(html: string): string {
     "p", "br", "b", "strong", "i", "em", "u", "s", "strike",
     "h1", "h2", "h3", "h4", "h5", "h6",
     "ul", "ol", "li", "blockquote", "pre", "code", "a", "span", "div",
+    "figure", "img", "figcaption", "hr",
+    "table", "thead", "tbody", "tr", "th", "td", "input", "label",
   ]);
-  const allowedAttrs = new Set(["href", "class"]);
+  const allowedAttrs = new Set([
+    "href", "class", "src", "alt", "style", "contenteditable",
+    "draggable", "data-crdt-block", "data-image-id", "data-src",
+    "data-caption", "data-width", "data-align", "type", "checked",
+  ]);
 
   const allElements = Array.from(doc.body.querySelectorAll("*"));
   for (const el of allElements) {
@@ -1512,15 +2979,15 @@ function sanitizeHTML(html: string): string {
         el.removeAttribute(attr.name);
         continue;
       }
-      if (attrName === "href") {
+      if (attrName === "href" || attrName === "src") {
         const val = attr.value.trim().toLowerCase();
-        const isSafeHref =
+        const isSafeUrl =
           val.startsWith("http://") ||
           val.startsWith("https://") ||
-          val.startsWith("mailto:") ||
+          (attrName === "href" && val.startsWith("mailto:")) ||
           val.startsWith("/") ||
-          val.startsWith("#");
-        if (!isSafeHref) {
+          (attrName === "href" && val.startsWith("#"));
+        if (!isSafeUrl) {
           el.removeAttribute(attr.name);
         }
       }
