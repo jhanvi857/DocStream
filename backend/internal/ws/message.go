@@ -14,6 +14,7 @@ const (
 	MsgTypeSyncComplete MessageType = "sync_complete"
 	MsgTypeError        MessageType = "error"
 	MsgTypeAuth         MessageType = "auth"
+	MsgTypeStyleUpdate  MessageType = "style_update"
 )
 
 // Message is the standard communication packet sent between Client and Server.

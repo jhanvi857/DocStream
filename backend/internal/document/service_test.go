@@ -52,6 +52,7 @@ func (m *mockDocRepo) ListByUserID(ctx context.Context, userID string) ([]*Docum
 }
 
 func (m *mockDocRepo) UpdateTitle(ctx context.Context, id string, title string) error { return nil }
+func (m *mockDocRepo) UpdateStyle(ctx context.Context, id string, style json.RawMessage) error { return nil }
 func (m *mockDocRepo) Delete(ctx context.Context, id string) error                 { return nil }
 func (m *mockDocRepo) UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role) error {
 	return nil

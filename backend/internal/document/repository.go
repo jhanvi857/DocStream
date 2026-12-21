@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -16,6 +17,7 @@ type Repository interface {
 	GetByID(ctx context.Context, id string) (*Document, error)
 	ListByUserID(ctx context.Context, userID string) ([]*Document, error)
 	UpdateTitle(ctx context.Context, id string, title string) error
+	UpdateStyle(ctx context.Context, id string, style json.RawMessage) error
 	Delete(ctx context.Context, id string) error
 	UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role) error
 	AddPermission(ctx context.Context, docID string, userID string, role Role) error
@@ -65,9 +67,9 @@ func (r *postgresRepository) Create(ctx context.Context, doc *Document) error {
 }
 
 func (r *postgresRepository) GetByID(ctx context.Context, id string) (*Document, error) {
-	query := `SELECT id, title, content, owner_id, snapshot_version, public_sharing_enabled, public_sharing_role, created_at, updated_at FROM documents WHERE id = $1`
+	query := `SELECT id, title, content, COALESCE(style, '{}'::jsonb), owner_id, snapshot_version, public_sharing_enabled, public_sharing_role, created_at, updated_at FROM documents WHERE id = $1`
 	var doc Document
-	err := r.pool.QueryRow(ctx, query, id).Scan(&doc.ID, &doc.Title, &doc.Content, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.CreatedAt, &doc.UpdatedAt)
+	err := r.pool.QueryRow(ctx, query, id).Scan(&doc.ID, &doc.Title, &doc.Content, &doc.Style, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.CreatedAt, &doc.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("document not found")
@@ -79,7 +81,7 @@ func (r *postgresRepository) GetByID(ctx context.Context, id string) (*Document,
 
 func (r *postgresRepository) ListByUserID(ctx context.Context, userID string) ([]*Document, error) {
 	query := `
-		SELECT d.id, d.title, d.content, d.owner_id, d.snapshot_version, d.public_sharing_enabled, d.public_sharing_role, dp.role, d.created_at, d.updated_at
+		SELECT d.id, d.title, d.content, COALESCE(d.style, '{}'::jsonb), d.owner_id, d.snapshot_version, d.public_sharing_enabled, d.public_sharing_role, dp.role, d.created_at, d.updated_at
 		FROM documents d
 		JOIN document_permissions dp ON d.id = dp.doc_id
 		WHERE dp.user_id = $1
@@ -93,7 +95,7 @@ func (r *postgresRepository) ListByUserID(ctx context.Context, userID string) ([
 	docs := make([]*Document, 0)
 	for rows.Next() {
 		var doc Document
-		err := rows.Scan(&doc.ID, &doc.Title, &doc.Content, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.UserRole, &doc.CreatedAt, &doc.UpdatedAt)
+		err := rows.Scan(&doc.ID, &doc.Title, &doc.Content, &doc.Style, &doc.OwnerID, &doc.SnapshotVersion, &doc.PublicSharingEnabled, &doc.PublicSharingRole, &doc.UserRole, &doc.CreatedAt, &doc.UpdatedAt)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan document: %w", err)
 		}
@@ -107,6 +109,21 @@ func (r *postgresRepository) UpdateTitle(ctx context.Context, id string, title s
 	tag, err := r.pool.Exec(ctx, query, title, time.Now(), id)
 	if err != nil {
 		return fmt.Errorf("failed to update document title: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("document not found")
+	}
+	return nil
+}
+
+func (r *postgresRepository) UpdateStyle(ctx context.Context, id string, style json.RawMessage) error {
+	if len(style) == 0 {
+		style = json.RawMessage(`{}`)
+	}
+	query := `UPDATE documents SET style = $1, updated_at = $2 WHERE id = $3`
+	tag, err := r.pool.Exec(ctx, query, style, time.Now(), id)
+	if err != nil {
+		return fmt.Errorf("failed to update document style: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return errors.New("document not found")

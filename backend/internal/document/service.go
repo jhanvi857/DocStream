@@ -2,6 +2,7 @@ package document
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -19,6 +20,7 @@ type Service interface {
 	GetByID(ctx context.Context, id string, userID string) (*Document, error)
 	List(ctx context.Context, userID string) ([]*Document, error)
 	UpdateTitle(ctx context.Context, id string, title string, userID string) error
+	UpdateStyle(ctx context.Context, id string, style json.RawMessage, userID string) error
 	Delete(ctx context.Context, id string, userID string) error
 	Share(ctx context.Context, id string, colEmail string, role Role, userID string) error
 	VerifyPermission(ctx context.Context, docID string, userID string, minRole Role) (bool, error)
@@ -141,6 +143,18 @@ func (s *service) UpdateTitle(ctx context.Context, id string, title string, user
 	}
 
 	return s.docRepo.UpdateTitle(ctx, id, title)
+}
+
+func (s *service) UpdateStyle(ctx context.Context, id string, style json.RawMessage, userID string) error {
+	hasAccess, err := s.VerifyPermission(ctx, id, userID, RoleEditor)
+	if err != nil {
+		return err
+	}
+	if !hasAccess {
+		return errors.New("forbidden: insufficient permission")
+	}
+
+	return s.docRepo.UpdateStyle(ctx, id, style)
 }
 
 func (s *service) Delete(ctx context.Context, id string, userID string) error {

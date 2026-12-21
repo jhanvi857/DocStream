@@ -9,16 +9,22 @@ import (
 )
 
 type Config struct {
-	Port             string
-	Env              string
-	DatabaseURL      string
-	RedisURL         string
-	JWTSecret        string
-	JWTRefreshSecret string
-	AllowedOrigin    string
-	TrustedProxies   []string
-	OtelEndpoint     string
-	ServiceName      string
+	Port               string
+	Env                string
+	DatabaseURL        string
+	RedisURL           string
+	JWTSecret          string
+	JWTRefreshSecret   string
+	AllowedOrigin      string
+	TrustedProxies     []string
+	OtelEndpoint       string
+	ServiceName        string
+	CloudWeaveEndpoint string
+	CloudWeaveBucket   string
+	CloudWeaveAccess   string
+	CloudWeaveSecret   string
+	CloudWeaveRegion   string
+	ImageSigningSecret string
 }
 
 func Load() (*Config, error) {
@@ -41,6 +47,16 @@ func Load() (*Config, error) {
 	}
 	otelEndpoint := getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	serviceName := getEnv("OTEL_SERVICE_NAME", "docstream")
+	cwEndpoint := strings.TrimRight(getEnv("CLOUDWEAVE_ENDPOINT", ""), "/")
+	cwBucket := getEnv("CLOUDWEAVE_BUCKET", "docstream-images")
+	cwKey := os.Getenv("DOCSTREAM_CW_KEY")
+	cwAccess := getEnv("CLOUDWEAVE_ACCESS_KEY", cwKey)
+	cwSecret := getEnv("CLOUDWEAVE_SECRET_KEY", cwKey)
+	if cwEndpoint == "" && cwKey != "" {
+		cwEndpoint = "http://127.0.0.1:9000"
+	}
+	cwRegion := getEnv("CLOUDWEAVE_REGION", "us-east-1")
+	imgSigningSecret := getEnv("IMAGE_SIGNING_SECRET", jwtSec)
 
 	// Validate required variables
 	if dbURL == "" {
@@ -54,16 +70,22 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		Port:             port,
-		Env:              env,
-		DatabaseURL:      dbURL,
-		RedisURL:         redisURL,
-		JWTSecret:        jwtSec,
-		JWTRefreshSecret: jwtRefSec,
-		AllowedOrigin:    allowedOrigin,
-		TrustedProxies:   trustedProxies,
-		OtelEndpoint:     otelEndpoint,
-		ServiceName:      serviceName,
+		Port:               port,
+		Env:                env,
+		DatabaseURL:        dbURL,
+		RedisURL:           redisURL,
+		JWTSecret:          jwtSec,
+		JWTRefreshSecret:   jwtRefSec,
+		AllowedOrigin:      allowedOrigin,
+		TrustedProxies:     trustedProxies,
+		OtelEndpoint:       otelEndpoint,
+		ServiceName:        serviceName,
+		CloudWeaveEndpoint: cwEndpoint,
+		CloudWeaveBucket:   cwBucket,
+		CloudWeaveAccess:   cwAccess,
+		CloudWeaveSecret:   cwSecret,
+		CloudWeaveRegion:   cwRegion,
+		ImageSigningSecret: imgSigningSecret,
 	}, nil
 }
 

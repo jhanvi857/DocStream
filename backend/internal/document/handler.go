@@ -1,6 +1,7 @@
 package document
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/mail"
@@ -13,9 +14,16 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// ImageCleaner removes stored image objects when a document is deleted.
+type ImageCleaner interface {
+	ListObjectKeysForDoc(ctx context.Context, docID string) ([]string, error)
+	DeleteObjectKeys(ctx context.Context, keys []string)
+}
+
 // Handler serves HTTP endpoints for document resources.
 type Handler struct {
-	docService Service
+	docService   Service
+	imageCleaner ImageCleaner
 }
 
 // NewHandler instantiates a document Handler.
@@ -23,12 +31,18 @@ func NewHandler(docService Service) *Handler {
 	return &Handler{docService: docService}
 }
 
+// SetImageCleaner configures optional object-storage cleanup when deleting a document.
+func (h *Handler) SetImageCleaner(cleaner ImageCleaner) {
+	h.imageCleaner = cleaner
+}
+
 type createRequest struct {
 	Title string `json:"title"`
 }
 
 type updateRequest struct {
-	Title string `json:"title"`
+	Title string          `json:"title"`
+	Style json.RawMessage `json:"style"`
 }
 
 type shareRequest struct {
@@ -134,6 +148,27 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Style) > 0 && string(req.Style) != "null" {
+		if err := h.docService.UpdateStyle(r.Context(), id, req.Style, userID); err != nil {
+			if strings.Contains(err.Error(), "forbidden") {
+				pkgErrors.NewForbiddenError("forbidden: insufficient permission").WriteJSON(w)
+				return
+			}
+			if strings.Contains(err.Error(), "not found") {
+				pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
+				return
+			}
+			pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
+			return
+		}
+		if req.Title == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "document style updated successfully"})
+			return
+		}
+	}
+
 	err := h.docService.UpdateTitle(r.Context(), id, req.Title, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
@@ -171,6 +206,13 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var imageKeys []string
+	if h.imageCleaner != nil {
+		if keys, listErr := h.imageCleaner.ListObjectKeysForDoc(r.Context(), id); listErr == nil {
+			imageKeys = keys
+		}
+	}
+
 	err := h.docService.Delete(r.Context(), id, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
@@ -183,6 +225,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 		return
+	}
+
+	if h.imageCleaner != nil && len(imageKeys) > 0 {
+		h.imageCleaner.DeleteObjectKeys(r.Context(), imageKeys)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
