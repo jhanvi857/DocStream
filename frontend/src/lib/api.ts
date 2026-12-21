@@ -19,10 +19,17 @@ export interface TokenPair {
   refresh_token: string;
 }
 
+export interface DocumentStyle {
+  theme?: "paper" | "midnight" | "sepia" | "sage" | "terracotta" | "mono";
+  font?: "serif" | "sans" | "mono" | "display";
+  width?: "narrow" | "normal" | "wide";
+}
+
 export interface Document {
   id: string;
   title: string;
   content: string; // JSON string of CRDT characters or raw content
+  style?: DocumentStyle;
   owner_id: string;
   snapshot_version: number;
   public_sharing_enabled: boolean;
@@ -256,6 +263,13 @@ export async function updateDocumentTitle(id: string, title: string): Promise<{ 
   });
 }
 
+export async function updateDocumentStyle(id: string, style: DocumentStyle): Promise<{ message: string }> {
+  return fetchAPI<{ message: string }>(`/documents/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ style }),
+  });
+}
+
 export async function deleteDocument(id: string): Promise<{ message: string }> {
   return fetchAPI<{ message: string }>(`/documents/${id}`, {
     method: "DELETE",
@@ -285,5 +299,85 @@ export async function getDocumentHistory(id: string, from = 0, limit = 50): Prom
 export async function getWordSuggestions(id: string, q: string, limit = 5): Promise<Suggestion[]> {
   return fetchAPI<Suggestion[]>(`/documents/${id}/suggest?q=${encodeURIComponent(q)}&limit=${limit}`, {
     method: "GET",
+  });
+}
+
+export interface UploadedImage {
+  id: string;
+  url: string;
+  expires_at: number;
+}
+
+export async function uploadDocumentImage(docId: string, file: File): Promise<UploadedImage> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const token = getAccessToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${API_BASE_URL}/documents/${docId}/images`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+
+  if (!res.ok) {
+    let msg = `Image upload failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.error?.message) msg = body.error.message;
+    } catch {
+      // ignore parse error
+    }
+    throw new Error(msg);
+  }
+
+  const data = (await res.json()) as UploadedImage;
+  return {
+    ...data,
+    url: data.url.startsWith("http") ? data.url : `${API_BASE_URL}${data.url}`,
+  };
+}
+
+export async function signDocumentImage(id: string, imageId: string): Promise<UploadedImage> {
+  const data = await fetchAPI<UploadedImage>(`/documents/${id}/images/${imageId}/sign`, {
+    method: "POST",
+  });
+  return {
+    ...data,
+    url: data.url.startsWith("http") ? data.url : `${API_BASE_URL}${data.url}`,
+  };
+}
+
+export async function deleteDocumentImage(docId: string, imageId: string): Promise<void> {
+  await fetchAPI<void>(`/documents/${docId}/images/${imageId}`, {
+    method: "DELETE",
+  });
+}
+
+export interface TitleSuggestion {
+  doc_id: string;
+  title: string;
+}
+
+export async function suggestTitles(q: string): Promise<TitleSuggestion[]> {
+  return fetchAPI<TitleSuggestion[]>(`/suggest/titles?q=${encodeURIComponent(q)}`, {
+    method: "GET",
+  });
+}
+
+export async function suggestMentions(docId: string, q: string): Promise<string[]> {
+  return fetchAPI<string[]>(`/documents/${docId}/mentions/suggest?q=${encodeURIComponent(q)}`, {
+    method: "GET",
+  });
+}
+
+export async function selectMention(docId: string, email: string): Promise<void> {
+  await fetchAPI(`/documents/${docId}/mentions/select`, {
+    method: "POST",
+    body: JSON.stringify({ email }),
   });
 }
