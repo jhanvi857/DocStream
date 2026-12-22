@@ -184,10 +184,12 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 			slog.Warn("discarding style_update from read-only client", "userID", clientUserID, "docID", session.docID, "role", clientRole)
 			return
 		}
-		if h.docService != nil {
-			if err := h.docService.UpdateStyle(hm.ctx, session.docID, hm.message.Payload, clientUserID); err != nil {
-				slog.Error("failed to persist document style", "error", err, "docID", session.docID)
-			}
+		if h.docService == nil {
+			return
+		}
+		if err := h.docService.UpdateStyle(hm.ctx, session.docID, hm.message.Payload, clientUserID); err != nil {
+			slog.Error("failed to persist document style", "error", err, "docID", session.docID)
+			return
 		}
 		session.BroadcastStyle(hm.ctx, hm.message.Payload, hm.client)
 	}
