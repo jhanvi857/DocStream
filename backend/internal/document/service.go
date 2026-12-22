@@ -27,17 +27,23 @@ type Service interface {
 	VerifyPermission(ctx context.Context, docID string, userID string, minRole Role) (bool, error)
 	GetRole(ctx context.Context, docID string, userID string) (Role, error)
 	UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role, userID string) error
+	SetOnPermissionChange(fn func(ctx context.Context, docID string, userID string))
 	History(ctx context.Context, docID string, userID string, from int, limit int) ([]*HistoryOp, error)
 	ReconstructAt(ctx context.Context, docID string, userID string, opID string) (string, error)
 	HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error)
 }
 
 type service struct {
-	docRepo  Repository
-	userRepo user.Repository
-	vService version.Service
-	onCreate func(docID string, title string)
-	onShare  func(ctx context.Context, docID string, email string)
+	docRepo            Repository
+	userRepo           user.Repository
+	vService           version.Service
+	onCreate           func(docID string, title string)
+	onShare            func(ctx context.Context, docID string, email string)
+	onPermissionChange func(ctx context.Context, docID string, userID string)
+}
+
+func (s *service) SetOnPermissionChange(fn func(ctx context.Context, docID string, userID string)) {
+	s.onPermissionChange = fn
 }
 
 // NewService instantiates a new document service.
@@ -223,7 +229,7 @@ func (s *service) Delete(ctx context.Context, id string, userID string) error {
 }
 
 func (s *service) Share(ctx context.Context, id string, colEmail string, role Role, userID string) error {
-	hasAccess, err := s.VerifyPermission(ctx, id, userID, RoleEditor)
+	hasAccess, err := s.VerifyPermission(ctx, id, userID, RoleOwner)
 	if err != nil {
 		return err
 	}
@@ -235,6 +241,11 @@ func (s *service) Share(ctx context.Context, id string, colEmail string, role Ro
 		return errors.New("cannot assign owner role via sharing")
 	}
 
+	doc, err := s.docRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
 	targetUser, err := s.userRepo.GetByEmail(ctx, colEmail)
 	if err != nil {
 		if err.Error() == "user not found" {
@@ -243,12 +254,19 @@ func (s *service) Share(ctx context.Context, id string, colEmail string, role Ro
 		return fmt.Errorf("user lookup failed: %w", err)
 	}
 
+	if targetUser.ID == doc.OwnerID {
+		return errors.New("cannot modify owner permissions")
+	}
+
 	if err := s.docRepo.AddPermission(ctx, id, targetUser.ID, role); err != nil {
 		return err
 	}
 
 	if s.onShare != nil {
 		s.onShare(ctx, id, colEmail)
+	}
+	if s.onPermissionChange != nil {
+		s.onPermissionChange(ctx, id, targetUser.ID)
 	}
 
 	return nil
@@ -321,7 +339,13 @@ func (s *service) UpdatePublicSharing(ctx context.Context, id string, enabled bo
 		return errors.New("invalid public sharing role: must be 'editor' or 'viewer'")
 	}
 
-	return s.docRepo.UpdatePublicSharing(ctx, id, enabled, role)
+	if err := s.docRepo.UpdatePublicSharing(ctx, id, enabled, role); err != nil {
+		return err
+	}
+	if s.onPermissionChange != nil {
+		s.onPermissionChange(ctx, id, "")
+	}
+	return nil
 }
 
 const rgaChunkMax = 256

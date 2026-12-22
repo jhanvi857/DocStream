@@ -352,18 +352,53 @@ func (h *Handler) ProcessOutbox(ctx context.Context) {
 	}
 }
 
-// StartCleanupWorker periodically drains the image_cleanup_outbox until ctx is cancelled.
+// StartCleanupWorker periodically drains the image_cleanup_outbox and sweeps orphaned images until ctx is cancelled.
 func (h *Handler) StartCleanupWorker(ctx context.Context) {
 	h.ProcessOutbox(ctx)
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+	outboxTicker := time.NewTicker(30 * time.Second)
+	sweepTicker := time.NewTicker(10 * time.Minute)
+	defer outboxTicker.Stop()
+	defer sweepTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-outboxTicker.C:
 			h.ProcessOutbox(ctx)
+		case <-sweepTicker.C:
+			h.SweepOrphanedImages(ctx, 24*time.Hour)
 		}
+	}
+}
+
+// SweepOrphanedImages queues unreferenced document images older than gracePeriod into image_cleanup_outbox
+// and deletes their metadata rows, preserving undo/version-restore within the grace window.
+func (h *Handler) SweepOrphanedImages(ctx context.Context, gracePeriod time.Duration) {
+	cutoff := time.Now().Add(-gracePeriod)
+	const q = `
+		WITH candidates AS (
+			SELECT di.id, di.object_key
+			FROM document_images di
+			JOIN documents d ON d.id = di.doc_id
+			WHERE di.created_at < $1
+			  AND POSITION(di.id::text IN COALESCE(d.content::text, '')) = 0
+			  AND NOT EXISTS (
+				  SELECT 1 FROM ops_log o
+				  WHERE o.doc_id = di.doc_id
+				    AND o.created_at >= $1
+				    AND POSITION(di.id::text IN o.char) > 0
+			  )
+			LIMIT 100
+		),
+		enqueued AS (
+			INSERT INTO image_cleanup_outbox (object_key)
+			SELECT object_key FROM candidates
+		)
+		DELETE FROM document_images di
+		USING candidates c
+		WHERE di.id = c.id`
+	if _, err := h.pool.Exec(ctx, q, cutoff); err != nil {
+		slog.Warn("failed to sweep orphaned document images", "error", err)
 	}
 }
 

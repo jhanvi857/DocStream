@@ -137,6 +137,11 @@ func main() {
 
 	// Setup Redis Pub/Sub for multi-instance scaling
 	pubSub := collab.NewRedisPubSub(redisClient.Client, instanceID)
+	docService.SetOnPermissionChange(func(ctx context.Context, docID, userID string) {
+		if err := pubSub.PublishPermissionRevoked(ctx, docID, userID); err != nil {
+			slog.Warn("failed to publish permission revocation", "error", err, "docID", docID)
+		}
+	})
 
 	// Instantiate Collaboration Hub with Version service and Redis Pub/Sub
 	hub := collab.NewHub(versionService, pubSub, docService, tokenManager)
@@ -168,7 +173,6 @@ func main() {
 	// Default middlewares
 	r.Use(pkgMiddleware.OTelMiddleware(cfg.ServiceName))
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
@@ -218,6 +222,7 @@ func main() {
 		r.Delete("/documents/{id}", docHandler.Delete)
 		r.Post("/documents/{id}/share", docHandler.Share)
 		r.Post("/documents/{id}/share/public", docHandler.SharePublic)
+		r.Post("/documents/{id}/ws-ticket", wsHandler.IssueTicket)
 		r.Post("/documents/{id}/images", imageHandler.Upload)
 		r.Delete("/documents/{id}/images/{imageID}", imageHandler.Delete)
 
