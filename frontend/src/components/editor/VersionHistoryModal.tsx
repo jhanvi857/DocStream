@@ -43,9 +43,11 @@ export default function VersionHistoryModal({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [restoredIndex, setRestoredIndex] = useState<number | null>(null);
   const [confirmingIndex, setConfirmingIndex] = useState<number | null>(null);
-  const [reconstructedText, setReconstructedText] = useState<string | null>(null);
-  const [isReconstructing, setIsReconstructing] = useState(false);
-  const [reconstructError, setReconstructError] = useState<string | null>(null);
+  const [reconstructState, setReconstructState] = useState<{
+    opId: string;
+    text: string | null;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -82,38 +84,40 @@ export default function VersionHistoryModal({
   }, [entries]);
 
   const selectedEntry = entries[selectedIndex] || null;
+  const currentOpId = selectedEntry?.lastOpId ?? null;
+  const isReconstructing = Boolean(currentOpId && reconstructState?.opId !== currentOpId);
+  const reconstructedText = currentOpId && reconstructState?.opId === currentOpId ? reconstructState.text : null;
+  const reconstructError = currentOpId && reconstructState?.opId === currentOpId ? reconstructState.error : null;
 
   useEffect(() => {
-    setConfirmingIndex(null);
-    setReconstructError(null);
-    const opId = selectedEntry?.lastOpId;
-    if (!opId) {
-      setReconstructedText(null);
-      return;
-    }
+    if (!currentOpId) return;
 
     let cancelled = false;
-    setIsReconstructing(true);
-    reconstructDocumentVersion(docId, opId)
+    reconstructDocumentVersion(docId, currentOpId)
       .then((res) => {
         if (!cancelled) {
-          setReconstructedText(res.content);
+          setReconstructState({ opId: currentOpId, text: res.content, error: null });
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setReconstructError(err instanceof Error ? err.message : "Failed to reconstruct version");
-          setReconstructedText(null);
+          setReconstructState({
+            opId: currentOpId,
+            text: null,
+            error: err instanceof Error ? err.message : "Failed to reconstruct version",
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setIsReconstructing(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [docId, selectedEntry?.lastOpId]);
+  }, [docId, currentOpId]);
+
+  const handleSelectEntry = (idx: number) => {
+    setSelectedIndex(idx);
+    setConfirmingIndex(null);
+  };
 
   const handleRestore = async (idx: number) => {
     const entry = entries[idx];
@@ -136,7 +140,11 @@ export default function VersionHistoryModal({
         setRestoredIndex(null);
       }, 2000);
     } catch (err) {
-      setReconstructError(err instanceof Error ? err.message : "Failed to restore version");
+      setReconstructState({
+        opId: entry.lastOpId,
+        text: null,
+        error: err instanceof Error ? err.message : "Failed to restore version",
+      });
     }
   };
 
@@ -232,11 +240,11 @@ export default function VersionHistoryModal({
                             <div
                               role="button"
                               tabIndex={0}
-                              onClick={() => setSelectedIndex(item.flatIndex)}
+                              onClick={() => handleSelectEntry(item.flatIndex)}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
                                   e.preventDefault();
-                                  setSelectedIndex(item.flatIndex);
+                                  handleSelectEntry(item.flatIndex);
                                 }
                               }}
                               className={`w-full text-left rounded-xl border p-3 transition-colors cursor-pointer ${
