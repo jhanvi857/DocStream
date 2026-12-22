@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { DocumentItem } from "../dashboard/DocGrid";
-import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, deleteDocumentImage, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
+import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, getWSTicket, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
 import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock, generateUUID, maxCounterFromChars, parseCharCounter } from "@/lib/crdt";
 import { DOC_TEMPLATES } from "@/lib/templates";
 import { exportDocumentAsMarkdown, exportDocumentAsPDF } from "@/lib/exportDoc";
@@ -67,6 +67,7 @@ export default function EditorPreview({
   const userIDRef = useRef("");
   const siteIDRef = useRef<string>(generateUUID().slice(0, 8));
   const localOpIDsRef = useRef<Set<string>>(new Set());
+  const outboxRef = useRef<Op[]>([]);
   const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map());
   const signingInFlightRef = useRef<Map<string, Promise<string | null>>>(new Map());
 
@@ -603,63 +604,106 @@ export default function EditorPreview({
       setComments([]);
     }
 
-    // Connect WebSocket
-    const wsUrl = `${WS_BASE_URL}/ws/document/${doc.id}${token ? "?token=" + token : ""}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+    // Connect WebSocket with exponential backoff reconnect
+    let unmounted = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: number | null = null;
 
-    ws.onopen = () => {
-      if (wsRef.current !== ws) return;
-      setWsConnected(true);
-      if (token) {
+    const connectWS = async () => {
+      if (unmounted) return;
+      const latestToken = getAccessToken();
+      const ticket = latestToken ? await getWSTicket(doc.id) : null;
+      if (unmounted) return;
+      const wsUrl = `${WS_BASE_URL}/ws/document/${doc.id}${ticket ? "?ticket=" + encodeURIComponent(ticket) : ""}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (wsRef.current !== ws || unmounted) return;
+        reconnectAttempt = 0;
+        setWsConnected(true);
+        if (latestToken) {
+          ws.send(JSON.stringify({
+            type: "auth",
+            doc_id: doc.id,
+            payload: { token: latestToken }
+          }));
+        }
+        // Keep lastSeenClock: 0 (full sync) on connect/reconnect
         ws.send(JSON.stringify({
-          type: "auth",
+          type: "sync",
           doc_id: doc.id,
-          payload: { token }
+          payload: { lastSeenClock: 0 }
         }));
-      }
-      // Initiate Sync handshake
-      ws.send(JSON.stringify({
-        type: "sync",
-        doc_id: doc.id,
-        payload: { lastSeenClock: 0 }
-      }));
-    };
+      };
 
-    ws.onmessage = (event) => {
-      if (wsRef.current !== ws) return;
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.doc_id !== doc.id) return;
+      ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.doc_id !== doc.id) return;
 
-        switch (msg.type) {
-          case "sync": {
-            // Full document loading
-            const chars: CRDTChar[] = msg.payload || [];
-            crdtRef.current = new CRDTDoc(doc.id, chars);
-            clockRef.current = Math.max(clockRef.current, maxCounterFromChars(chars));
+          switch (msg.type) {
+            case "sync": {
+              // Full document loading
+              const chars: CRDTChar[] = msg.payload || [];
+              crdtRef.current = new CRDTDoc(doc.id, chars);
+              clockRef.current = Math.max(clockRef.current, maxCounterFromChars(chars));
 
-            const content = crdtRef.current.toText();
-            if (editorRef.current) {
-              const initialHtml = formatCRDTToHTML(content) || "<h2>Untitled Document</h2><p>Click here to start editing your new page...</p>";
-              editorRef.current.innerHTML = initialHtml;
-              undoStackRef.current = [initialHtml];
-              redoStackRef.current = [];
-              refreshImageURLsInEditor();
-              updateOutline();
+              const content = crdtRef.current.toText();
+              if (editorRef.current) {
+                const initialHtml = formatCRDTToHTML(content) || "<h2>Untitled Document</h2><p>Click here to start editing your new page...</p>";
+                editorRef.current.innerHTML = initialHtml;
+                undoStackRef.current = [initialHtml];
+                redoStackRef.current = [];
+                refreshImageURLsInEditor();
+                updateOutline();
+              }
+              break;
             }
-            break;
-          }
 
-          case "sync_complete": {
-            // Handshake completed, server clock set
-            setSaveStatus("saved");
-            const payload = msg.payload || {};
-            if (payload.user_id) {
-              userIDRef.current = payload.user_id;
+            case "sync_complete": {
+              const payload = msg.payload || {};
+              if (payload.user_id) {
+                userIDRef.current = payload.user_id;
+              }
+              // Reapply and resend any unacknowledged outbox ops after full sync
+              if (outboxRef.current.length > 0) {
+                outboxRef.current.forEach((pendingOp) => {
+                  crdtRef.current.apply(pendingOp);
+                  if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                      type: "op",
+                      doc_id: doc.id,
+                      payload: pendingOp
+                    }));
+                  }
+                });
+                if (editorRef.current) {
+                  const updatedHtml = formatCRDTToHTML(crdtRef.current.toText());
+                  if (updatedHtml) {
+                    editorRef.current.innerHTML = updatedHtml;
+                    refreshImageURLsInEditor();
+                    updateOutline();
+                  }
+                }
+                setSaveStatus("saving");
+              } else {
+                setSaveStatus("saved");
+              }
+              break;
             }
-            break;
-          }
+
+            case "ack": {
+              const ackOpID = msg.payload?.op_id;
+              if (ackOpID) {
+                outboxRef.current = outboxRef.current.filter((o) => o.id !== ackOpID);
+                if (outboxRef.current.length === 0) {
+                  setSaveStatus("saved");
+                }
+              }
+              break;
+            }
 
           case "style_update": {
             const next = msg.payload as DocumentStyle | undefined;
@@ -773,8 +817,14 @@ export default function EditorPreview({
           }
 
           case "error": {
+            const errOpID = msg.payload?.op_id;
+            if (errOpID) {
+              outboxRef.current = outboxRef.current.filter((o) => o.id !== errOpID);
+            }
             console.error("WS Application error:", msg.payload);
-            setSaveStatus("saved");
+            if (outboxRef.current.length === 0) {
+              setSaveStatus("saved");
+            }
             break;
           }
 
@@ -790,6 +840,11 @@ export default function EditorPreview({
       if (wsRef.current !== ws) return;
       setWsConnected(false);
       setCollaborators([]);
+      if (!unmounted) {
+        const delay = Math.min(1000 * Math.pow(2, reconnectAttempt), 15000);
+        reconnectAttempt++;
+        reconnectTimer = window.setTimeout(connectWS, delay);
+      }
     };
 
     ws.onerror = (err) => {
@@ -798,10 +853,28 @@ export default function EditorPreview({
       setWsConnected(false);
       setCollaborators([]);
     };
+    };
+
+    connectWS();
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (outboxRef.current.length > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
 
     return () => {
-      ws.close();
-      wsRef.current = null;
+      unmounted = true;
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
       setCollaborators([]);
     };
   }, [doc.id]);
@@ -1221,27 +1294,6 @@ export default function EditorPreview({
       return;
     }
 
-    if (userRole !== "viewer" && oldText.includes('data-image-id="')) {
-      const extractImageIds = (html: string) => {
-        const ids = new Set<string>();
-        const re = /data-image-id="([^"]+)"/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(html)) !== null) {
-          ids.add(m[1]);
-        }
-        return ids;
-      };
-      const oldIds = extractImageIds(oldText);
-      const newIds = extractImageIds(newText);
-      oldIds.forEach((imageId) => {
-        if (!newIds.has(imageId)) {
-          void deleteDocumentImage(doc.id, imageId).catch((err) => {
-            console.warn("Failed to delete removed image from server:", err);
-          });
-        }
-      });
-    }
-
     if (!skipHistory) {
       const stack = undoStackRef.current;
       if (stack.length === 0 || stack[stack.length - 1] !== rawText) {
@@ -1264,9 +1316,10 @@ export default function EditorPreview({
       siteIDRef.current
     );
 
-    // Apply locally and transmit over WS if connected
+    // Apply locally, queue in outbox, and transmit over WS if connected
     ops.forEach(op => {
       localOpIDsRef.current.add(op.id);
+      outboxRef.current.push(op);
       crdtRef.current.apply(op);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({

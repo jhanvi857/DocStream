@@ -365,6 +365,17 @@ export async function deleteDocumentImage(docId: string, imageId: string): Promi
   });
 }
 
+export async function getWSTicket(docId: string): Promise<string | null> {
+  try {
+    const res = await fetchAPI<{ ticket: string }>(`/documents/${docId}/ws-ticket`, {
+      method: "POST",
+    });
+    return res.ticket || null;
+  } catch {
+    return null;
+  }
+}
+
 export interface TitleSuggestion {
   doc_id: string;
   title: string;

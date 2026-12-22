@@ -5,6 +5,7 @@ import {
   diffAndGenerateOps,
   maxCounterFromChars,
   parseCharCounter,
+// @ts-expect-error Node --experimental-strip-types requires explicit .ts extension
 } from "./crdt.ts";
 
 describe("CRDT v2 ordering and diffing", () => {
