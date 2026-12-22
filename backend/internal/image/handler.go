@@ -132,6 +132,11 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.saveMetadata(r.Context(), imageID, docID, userID, objectKey, contentType, int64(len(data))); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if cleanupErr := h.store.DeleteObject(cleanupCtx, objectKey); cleanupErr != nil {
+			slog.Error("failed to clean up orphaned image", "key", objectKey, "error", cleanupErr)
+		}
 		pkgErrors.NewInternalError("failed to record image metadata").WriteJSON(w)
 		return
 	}
@@ -255,27 +260,111 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	objectKey, _, err := h.lookupMetadata(r.Context(), imageID, docID)
+	tx, err := h.pool.Begin(r.Context())
 	if err != nil {
+		pkgErrors.NewInternalError("failed to start image deletion transaction").WriteJSON(w)
+		return
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var objectKey string
+	const delQ = `DELETE FROM document_images WHERE id = $1 AND doc_id = $2 RETURNING object_key`
+	if err := tx.QueryRow(r.Context(), delQ, imageID, docID).Scan(&objectKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			pkgErrors.NewNotFoundError("image not found").WriteJSON(w)
 			return
 		}
-		pkgErrors.NewInternalError("failed to lookup image metadata").WriteJSON(w)
-		return
-	}
-
-	if err := h.store.DeleteObject(r.Context(), objectKey); err != nil {
-		pkgErrors.NewInternalError(fmt.Sprintf("failed to delete image object: %v", err)).WriteJSON(w)
-		return
-	}
-
-	if err := h.deleteMetadata(r.Context(), imageID, docID); err != nil {
 		pkgErrors.NewInternalError("failed to delete image metadata").WriteJSON(w)
 		return
 	}
 
+	const outboxQ = `INSERT INTO image_cleanup_outbox (object_key) VALUES ($1)`
+	if _, err := tx.Exec(r.Context(), outboxQ, objectKey); err != nil {
+		pkgErrors.NewInternalError("failed to queue image object cleanup").WriteJSON(w)
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		pkgErrors.NewInternalError("failed to commit image deletion").WriteJSON(w)
+		return
+	}
+
+	// Best-effort immediate cleanup; any transient failure will be retried by the outbox worker.
+	go h.ProcessOutbox(context.Background())
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ProcessOutbox attempts to delete queued image objects from storage, retrying failures with backoff.
+func (h *Handler) ProcessOutbox(ctx context.Context) {
+	if h.pool == nil || h.store == nil {
+		return
+	}
+	processCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	const selectQ = `
+		SELECT id, object_key, attempts
+		FROM image_cleanup_outbox
+		WHERE next_retry_at <= NOW()
+		ORDER BY created_at ASC
+		LIMIT 50`
+
+	rows, err := h.pool.Query(processCtx, selectQ)
+	if err != nil {
+		slog.Warn("failed to query image cleanup outbox", "error", err)
+		return
+	}
+
+	type outboxItem struct {
+		id        string
+		objectKey string
+		attempts  int
+	}
+	var items []outboxItem
+	for rows.Next() {
+		var it outboxItem
+		if scanErr := rows.Scan(&it.id, &it.objectKey, &it.attempts); scanErr == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+
+	for _, it := range items {
+		if err := h.store.DeleteObject(processCtx, it.objectKey); err != nil {
+			backoffSec := 30 * (1 << min(it.attempts, 5))
+			const failQ = `
+				UPDATE image_cleanup_outbox
+				SET attempts = attempts + 1,
+				    last_error = $2,
+				    next_retry_at = NOW() + ($3 * INTERVAL '1 second')
+				WHERE id = $1`
+			if _, updErr := h.pool.Exec(processCtx, failQ, it.id, err.Error(), backoffSec); updErr != nil {
+				slog.Warn("failed to update image cleanup outbox retry", "id", it.id, "error", updErr)
+			}
+			continue
+		}
+
+		const delQ = `DELETE FROM image_cleanup_outbox WHERE id = $1`
+		if _, delErr := h.pool.Exec(processCtx, delQ, it.id); delErr != nil {
+			slog.Warn("failed to delete completed image cleanup outbox row", "id", it.id, "error", delErr)
+		}
+	}
+}
+
+// StartCleanupWorker periodically drains the image_cleanup_outbox until ctx is cancelled.
+func (h *Handler) StartCleanupWorker(ctx context.Context) {
+	h.ProcessOutbox(ctx)
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.ProcessOutbox(ctx)
+		}
+	}
 }
 
 // ListObjectKeysForDoc returns all stored object keys belonging to a document.

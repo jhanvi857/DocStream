@@ -144,13 +144,31 @@ func (r *postgresRepository) UpdatePublicSharing(ctx context.Context, id string,
 }
 
 func (r *postgresRepository) Delete(ctx context.Context, id string) error {
-	query := `DELETE FROM documents WHERE id = $1`
-	tag, err := r.pool.Exec(ctx, query, id)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin delete transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	// Enqueue any document images into the durable cleanup outbox before cascade deletion removes metadata.
+	const outboxQ = `
+		INSERT INTO image_cleanup_outbox (object_key)
+		SELECT object_key FROM document_images WHERE doc_id = $1`
+	if _, err := tx.Exec(ctx, outboxQ, id); err != nil {
+		return fmt.Errorf("failed to queue document images for cleanup: %w", err)
+	}
+
+	const delQ = `DELETE FROM documents WHERE id = $1`
+	tag, err := tx.Exec(ctx, delQ, id)
 	if err != nil {
 		return fmt.Errorf("failed to delete document: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return errors.New("document not found")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit delete transaction: %w", err)
 	}
 	return nil
 }
