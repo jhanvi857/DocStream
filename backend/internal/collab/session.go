@@ -30,6 +30,7 @@ type Session struct {
 	vService        version.Service
 	snapshotVersion int
 	loadedChan      chan struct{}
+	loadErr         error
 	pubSub          *RedisPubSub
 	cancelSub       context.CancelFunc
 	opsChan         chan hubMessage
@@ -63,6 +64,12 @@ func NewSession(docID string, vService version.Service, pubSub *RedisPubSub) *Se
 func (s *Session) StartWorker(h *Hub) {
 	go func() {
 		<-s.loadedChan
+		s.mu.RLock()
+		failed := s.loadErr != nil
+		s.mu.RUnlock()
+		if failed {
+			return
+		}
 		for hm := range s.opsChan {
 			h.handleSessionMessage(s, hm)
 		}
@@ -138,18 +145,16 @@ func (s *Session) broadcastLocalStyle(stylePayload json.RawMessage, exclude *Cli
 	}
 
 	s.mu.RLock()
-	clients := make([]*Client, 0, len(s.clients))
-	for c := range s.clients {
-		if c != exclude {
-			clients = append(clients, c)
-		}
-	}
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
 
-	for _, c := range clients {
+	for c := range s.clients {
+		if c == exclude {
+			continue
+		}
 		select {
 		case c.send <- wsMsg:
 		default:
+			slog.Warn("client send channel full during style broadcast; dropping", "userID", c.userID, "docID", s.docID)
 		}
 	}
 }
@@ -161,12 +166,14 @@ func (s *Session) LoadState(ctx context.Context) error {
 
 	content, ops, versionNum, err := s.vService.LoadDocumentState(ctx, s.docID)
 	if err != nil {
+		s.loadErr = err
 		return err
 	}
 
 	// 1. Initialize CRDT sequence from snapshot bytes
 	doc, err := crdt.FromJSON(content)
 	if err != nil {
+		s.loadErr = err
 		return err
 	}
 	s.crdtDoc = doc
@@ -493,7 +500,11 @@ func (s *Session) sendSyncError(client *Client, msg string) {
 	})
 }
 
+// trySend sends a message to client. Caller must hold s.mu.
 func (s *Session) trySend(client *Client, msg ws.Message) {
+	if _, ok := s.clients[client]; !ok {
+		return
+	}
 	select {
 	case client.send <- msg:
 	default:
@@ -569,7 +580,10 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 		CreatedAt:   createdAt,
 	}
 
-	shouldSnapshot, err := s.vService.PersistOp(ctx, dbOp)
+	persistCtx, cancelPersist := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelPersist()
+
+	shouldSnapshot, err := s.vService.PersistOp(persistCtx, dbOp)
 	if err != nil {
 		span.RecordError(err)
 		slog.Error("failed to persist operation in DB", "error", err, "docID", s.docID)
@@ -598,7 +612,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 		snapshotBytes, err := s.crdtDoc.ToJSON()
 		if err == nil {
 			nextVersion := s.snapshotVersion + 1
-			err = s.vService.SaveSnapshot(ctx, s.docID, snapshotBytes, nextVersion)
+			err = s.vService.SaveSnapshot(persistCtx, s.docID, snapshotBytes, nextVersion)
 			if err != nil {
 				slog.Error("failed to save snapshot in DB", "error", err, "docID", s.docID)
 			} else {
@@ -746,6 +760,28 @@ func (s *Session) IsEmpty() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.clients) == 0
+}
+
+// HasLoadError returns true if the session failed to load initial document state.
+func (s *Session) HasLoadError() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadErr != nil
+}
+
+// DrainClients removes and closes all client send channels under lock, returning the clients
+// so callers can close their underlying WebSocket connections outside s.mu.
+func (s *Session) DrainClients() []*Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clients := make([]*Client, 0, len(s.clients))
+	for c := range s.clients {
+		delete(s.clients, c)
+		delete(s.cursors, c.id)
+		close(c.send)
+		clients = append(clients, c)
+	}
+	return clients
 }
 
 // Close safely cancels the Redis subscriber context if active.

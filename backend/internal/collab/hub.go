@@ -28,6 +28,7 @@ type Hub struct {
 	register     chan *Client
 	unregister   chan *Client
 	operation    chan hubMessage
+	loadFailed   chan *Session
 	quit         chan struct{}
 	mu           sync.RWMutex
 	vService     version.Service
@@ -43,6 +44,7 @@ func NewHub(vService version.Service, pubSub *RedisPubSub, docService document.S
 		register:     make(chan *Client),
 		unregister:   make(chan *Client),
 		operation:    make(chan hubMessage),
+		loadFailed:   make(chan *Session, 16),
 		quit:         make(chan struct{}),
 		vService:     vService,
 		pubSub:       pubSub,
@@ -70,7 +72,25 @@ func (h *Hub) Run() {
 		case client := <-h.register:
 			// Ensure session is created synchronously in the main loop to avoid race conditions
 			session := h.GetOrCreateSession(client.docID)
+			if session.HasLoadError() {
+				close(client.send)
+				_ = client.conn.Close(websocket.StatusInternalError, "failed to load document state")
+				continue
+			}
 			session.Join(client)
+
+		case session := <-h.loadFailed:
+			h.mu.Lock()
+			if current, ok := h.sessions[session.docID]; ok && current == session {
+				session.Close()
+				close(session.opsChan)
+				delete(h.sessions, session.docID)
+			}
+			h.mu.Unlock()
+			for _, c := range session.DrainClients() {
+				_ = c.conn.Close(websocket.StatusInternalError, "failed to load document state")
+			}
+			slog.Warn("failed session evicted from hub", "docID", session.docID)
 
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -214,6 +234,12 @@ func (h *Hub) GetOrCreateSession(docID string) *Session {
 		go func() {
 			if err := session.LoadState(context.Background()); err != nil {
 				slog.Error("failed to load session state", "error", err, "docID", docID)
+				close(session.loadedChan)
+				select {
+				case h.loadFailed <- session:
+				case <-h.quit:
+				}
+				return
 			}
 			// Start Redis subscription for real-time cluster sync
 			if h.pubSub != nil {
