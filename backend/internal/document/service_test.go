@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"docstream/internal/user"
@@ -116,6 +117,9 @@ func (m *mockVersionSvc) GetTotalOpsCount(ctx context.Context, docID string) (in
 func (m *mockVersionSvc) GetOpsWithUser(ctx context.Context, docID string) ([]*version.OpWithUser, error) {
 	return nil, nil
 }
+func (m *mockVersionSvc) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*version.Op, error) {
+	return nil, nil
+}
 
 func TestShare_RejectsUnregisteredUser(t *testing.T) {
 	docRepo := newMockDocRepo()
@@ -153,5 +157,91 @@ func TestList_NoNPlusOneQueries(t *testing.T) {
 	}
 	if docRepo.getCalls != 0 {
 		t.Errorf("expected 0 GetByID calls during List (no N+1), got %d", docRepo.getCalls)
+	}
+}
+
+func TestValidateStylePayload(t *testing.T) {
+	if _, err := validateStylePayload(json.RawMessage(`{"theme":"midnight","font":"mono","width":"wide"}`)); err != nil {
+		t.Fatalf("expected valid style to pass, got %v", err)
+	}
+	if _, err := validateStylePayload(json.RawMessage(`{"theme":"neon"}`)); err == nil {
+		t.Fatal("expected invalid theme to fail")
+	}
+	if _, err := validateStylePayload(json.RawMessage(`{"unknown":"field"}`)); err == nil {
+		t.Fatal("expected unknown field to fail")
+	}
+}
+
+type mockHistoryVersionSvc struct {
+	mockVersionSvc
+	opsWithUser []*version.OpWithUser
+	opsUntil    []*version.Op
+}
+
+func (m *mockHistoryVersionSvc) GetOpsWithUser(ctx context.Context, docID string) ([]*version.OpWithUser, error) {
+	return m.opsWithUser, nil
+}
+
+func (m *mockHistoryVersionSvc) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*version.Op, error) {
+	return m.opsUntil, nil
+}
+
+func TestHistory_ChunkedRGAPositionsAndReconstruct(t *testing.T) {
+	docRepo := newMockDocRepo()
+	userRepo := &mockUserRepo{users: make(map[string]*user.User)}
+
+	var opsWithUser []*version.OpWithUser
+	var ops []*version.Op
+	afterID := ""
+	// Insert 600 chars to exercise chunk splitting (rgaChunkMax*2 = 512)
+	for i := 1; i <= 600; i++ {
+		charID := fmt.Sprintf("u1:%d", i)
+		opID := fmt.Sprintf("op-%d", i)
+		opsWithUser = append(opsWithUser, &version.OpWithUser{
+			ID:      opID,
+			OpType:  "insert",
+			CharID:  charID,
+			Char:    "a",
+			AfterID: afterID,
+			UserID:  "owner-1",
+			Email:   "owner@example.com",
+		})
+		ops = append(ops, &version.Op{
+			ID:      opID,
+			DocID:   "doc-1",
+			UserID:  "owner-1",
+			OpType:  "insert",
+			CharID:  charID,
+			Char:    "a",
+			AfterID: afterID,
+		})
+		afterID = charID
+	}
+
+	vSvc := &mockHistoryVersionSvc{opsWithUser: opsWithUser, opsUntil: ops[:10]}
+	svc := NewService(docRepo, userRepo, vSvc, nil, nil)
+	doc, err := svc.Create(context.Background(), "History Doc", "owner-1")
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	hist, err := svc.History(context.Background(), doc.ID, "owner-1", 0, 5)
+	if err != nil {
+		t.Fatalf("History failed: %v", err)
+	}
+	if len(hist) != 5 {
+		t.Fatalf("expected 5 history entries, got %d", len(hist))
+	}
+	// Most recent op (600th insert) should be at position 599
+	if hist[0].Position != 599 || hist[0].ID != "op-600" {
+		t.Errorf("expected top entry at pos 599 with id op-600, got pos=%d id=%s", hist[0].Position, hist[0].ID)
+	}
+
+	reconstructed, err := svc.ReconstructAt(context.Background(), doc.ID, "owner-1", "op-10")
+	if err != nil {
+		t.Fatalf("ReconstructAt failed: %v", err)
+	}
+	if reconstructed != "aaaaaaaaaa" {
+		t.Errorf("expected 10 'a's, got %q", reconstructed)
 	}
 }

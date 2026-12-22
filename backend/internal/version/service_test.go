@@ -41,6 +41,9 @@ func (m *mockVersionRepo) GetTotalOpsCount(ctx context.Context, docID string) (i
 func (m *mockVersionRepo) GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error) {
 	return nil, nil
 }
+func (m *mockVersionRepo) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*Op, error) {
+	return nil, nil
+}
 
 func TestPersistOp_SnapshotThreshold(t *testing.T) {
 	repo := &mockVersionRepo{snapshot: []byte("[]")}

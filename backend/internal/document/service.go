@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"docstream/internal/crdt"
@@ -27,6 +28,7 @@ type Service interface {
 	GetRole(ctx context.Context, docID string, userID string) (Role, error)
 	UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role, userID string) error
 	History(ctx context.Context, docID string, userID string, from int, limit int) ([]*HistoryOp, error)
+	ReconstructAt(ctx context.Context, docID string, userID string, opID string) (string, error)
 	HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error)
 }
 
@@ -154,7 +156,58 @@ func (s *service) UpdateStyle(ctx context.Context, id string, style json.RawMess
 		return errors.New("forbidden: insufficient permission")
 	}
 
-	return s.docRepo.UpdateStyle(ctx, id, style)
+	sanitized, err := validateStylePayload(style)
+	if err != nil {
+		return err
+	}
+
+	return s.docRepo.UpdateStyle(ctx, id, sanitized)
+}
+
+type documentStylePayload struct {
+	Theme string `json:"theme,omitempty"`
+	Font  string `json:"font,omitempty"`
+	Width string `json:"width,omitempty"`
+}
+
+func validateStylePayload(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("invalid style: empty payload")
+	}
+	var p documentStylePayload
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("invalid style payload: %w", err)
+	}
+
+	if p.Theme != "" {
+		switch p.Theme {
+		case "paper", "midnight", "sepia", "sage", "terracotta", "mono":
+		default:
+			return nil, fmt.Errorf("invalid style theme: %s", p.Theme)
+		}
+	}
+	if p.Font != "" {
+		switch p.Font {
+		case "serif", "sans", "mono", "display":
+		default:
+			return nil, fmt.Errorf("invalid style font: %s", p.Font)
+		}
+	}
+	if p.Width != "" {
+		switch p.Width {
+		case "narrow", "normal", "wide":
+		default:
+			return nil, fmt.Errorf("invalid style width: %s", p.Width)
+		}
+	}
+
+	out, err := json.Marshal(p)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal validated style: %w", err)
+	}
+	return out, nil
 }
 
 func (s *service) Delete(ctx context.Context, id string, userID string) error {
@@ -271,10 +324,90 @@ func (s *service) UpdatePublicSharing(ctx context.Context, id string, enabled bo
 	return s.docRepo.UpdatePublicSharing(ctx, id, enabled, role)
 }
 
+const rgaChunkMax = 256
+
 type virtualChar struct {
 	id        string
 	afterID   string
 	isDeleted bool
+	chunk     *rgaChunk
+}
+
+type rgaChunk struct {
+	nodes       []*virtualChar
+	activeCount int
+}
+
+type rgaSequence struct {
+	chunks  []*rgaChunk
+	nodeMap map[string]*virtualChar
+}
+
+func newRGASequence() *rgaSequence {
+	return &rgaSequence{
+		chunks:  []*rgaChunk{{nodes: make([]*virtualChar, 0, 64)}},
+		nodeMap: make(map[string]*virtualChar),
+	}
+}
+
+func (s *rgaSequence) findPos(node *virtualChar) (int, int) {
+	c := node.chunk
+	for ci, ch := range s.chunks {
+		if ch == c {
+			for ni, n := range ch.nodes {
+				if n == node {
+					return ci, ni
+				}
+			}
+		}
+	}
+	return -1, -1
+}
+
+func (s *rgaSequence) countActiveBefore(ci, ni int) int {
+	pos := 0
+	for i := 0; i < ci; i++ {
+		pos += s.chunks[i].activeCount
+	}
+	ch := s.chunks[ci]
+	for j := 0; j < ni; j++ {
+		if !ch.nodes[j].isDeleted {
+			pos++
+		}
+	}
+	return pos
+}
+
+func (s *rgaSequence) insertAfter(ci, ni int, node *virtualChar) {
+	ch := s.chunks[ci]
+	insertAt := ni + 1
+	ch.nodes = append(ch.nodes, nil)
+	copy(ch.nodes[insertAt+1:], ch.nodes[insertAt:])
+	ch.nodes[insertAt] = node
+	node.chunk = ch
+	if !node.isDeleted {
+		ch.activeCount++
+	}
+	s.nodeMap[node.id] = node
+
+	if len(ch.nodes) >= rgaChunkMax*2 {
+		mid := len(ch.nodes) / 2
+		rightNodes := make([]*virtualChar, len(ch.nodes)-mid, rgaChunkMax*2)
+		copy(rightNodes, ch.nodes[mid:])
+		right := &rgaChunk{nodes: rightNodes}
+		for _, n := range right.nodes {
+			n.chunk = right
+			if !n.isDeleted {
+				right.activeCount++
+			}
+		}
+		ch.nodes = ch.nodes[:mid]
+		ch.activeCount -= right.activeCount
+
+		s.chunks = append(s.chunks, nil)
+		copy(s.chunks[ci+2:], s.chunks[ci+1:])
+		s.chunks[ci+1] = right
+	}
 }
 
 // History retrieves the operation logs for a document, replaying them to assign sequence position indices.
@@ -294,98 +427,81 @@ func (s *service) History(ctx context.Context, docID string, userID string, from
 		return nil, fmt.Errorf("failed to load ops for document history: %w", err)
 	}
 
-	// 3. Replay logs using sequence rules to track shifts and calculate indexes
-	chars := make([]*virtualChar, 0)
+	// 3. Replay logs using chunked sequence + O(1) ID lookup
+	seq := newRGASequence()
 	history := make([]*HistoryOp, 0, len(dbOps))
 
 	for _, op := range dbOps {
 		pos := 0
 
 		if op.OpType == "insert" {
-			insertIdx := -1
-			if op.AfterID != "" {
-				for i, c := range chars {
-					if c != nil && c.id == op.AfterID {
-						insertIdx = i
-						break
-					}
-				}
-				if insertIdx == -1 {
-					insertIdx = len(chars) - 1
-				}
+			var ci, ni int
+			if op.AfterID == "" {
+				ci, ni = 0, -1
+			} else if parent, ok := seq.nodeMap[op.AfterID]; ok {
+				ci, ni = seq.findPos(parent)
+			} else {
+				ci = len(seq.chunks) - 1
+				ni = len(seq.chunks[ci].nodes) - 1
 			}
 
-			// RGA forward scan
+			// RGA forward scan across chunks from (ci, ni+1)
 			skipped := make(map[string]bool)
-			scanIdx := insertIdx + 1
-			if scanIdx < 0 {
-				scanIdx = 0
-			}
-
-			for scanIdx < len(chars) {
-				curr := chars[scanIdx]
-				if curr == nil {
-					scanIdx++
+			scanCI, scanNI := ci, ni+1
+			for scanCI < len(seq.chunks) {
+				ch := seq.chunks[scanCI]
+				if scanNI >= len(ch.nodes) {
+					scanCI++
+					scanNI = 0
 					continue
 				}
+				curr := ch.nodes[scanNI]
 				isSibling := curr.afterID == op.AfterID
 				isDescendant := skipped[curr.afterID]
-
 				if isSibling || isDescendant {
 					if isDescendant || curr.id > op.CharID {
 						skipped[curr.id] = true
-						scanIdx++
-					} else {
-						break
+						scanNI++
+						continue
 					}
-				} else {
-					break
 				}
+				break
 			}
 
-			// Count non-deleted elements before scanned index
-			for i := 0; i < scanIdx && i < len(chars); i++ {
-				if chars[i] != nil && !chars[i].isDeleted {
-					pos++
-				}
+			// Convert scan cursor back to insertion anchor (prevCI, prevNI)
+			prevCI, prevNI := scanCI, scanNI-1
+			for prevNI < 0 && prevCI > 0 {
+				prevCI--
+				prevNI = len(seq.chunks[prevCI].nodes) - 1
+			}
+			if prevCI >= len(seq.chunks) {
+				prevCI = len(seq.chunks) - 1
+				prevNI = len(seq.chunks[prevCI].nodes) - 1
 			}
 
-			// Insert character
+			pos = seq.countActiveBefore(prevCI, prevNI+1)
 			newChar := &virtualChar{
 				id:        op.CharID,
 				afterID:   op.AfterID,
 				isDeleted: false,
 			}
-			if scanIdx > len(chars) {
-				scanIdx = len(chars)
-			}
-			chars = append(chars, nil)
-			copy(chars[scanIdx+1:], chars[scanIdx:])
-			chars[scanIdx] = newChar
+			seq.insertAfter(prevCI, prevNI, newChar)
 
 		} else if op.OpType == "delete" {
-			targetIdx := -1
-			for i, c := range chars {
-				if c != nil && c.id == op.CharID {
-					targetIdx = i
-					break
-				}
-			}
-
-			if targetIdx != -1 {
-				// Count non-deleted elements before target index
-				for i := 0; i < targetIdx && i < len(chars); i++ {
-					if chars[i] != nil && !chars[i].isDeleted {
-						pos++
+			if target, ok := seq.nodeMap[op.CharID]; ok {
+				ci, ni := seq.findPos(target)
+				if ci != -1 {
+					pos = seq.countActiveBefore(ci, ni)
+					if !target.isDeleted {
+						target.isDeleted = true
+						target.chunk.activeCount--
 					}
-				}
-				if chars[targetIdx] != nil {
-					chars[targetIdx].isDeleted = true
 				}
 			}
 		}
 
 		history = append(history, &HistoryOp{
+			ID:        op.ID,
 			OpType:    op.OpType,
 			Char:      op.Char,
 			Position:  pos,
@@ -415,4 +531,37 @@ func (s *service) History(ctx context.Context, docID string, userID string, from
 	}
 
 	return history[from:end], nil
+}
+
+// ReconstructAt replays operations up to and including opID to reconstruct the full document content at that point in history.
+func (s *service) ReconstructAt(ctx context.Context, docID string, userID string, opID string) (string, error) {
+	hasAccess, err := s.VerifyPermission(ctx, docID, userID, RoleViewer)
+	if err != nil {
+		return "", err
+	}
+	if !hasAccess {
+		return "", errors.New("forbidden: insufficient permission")
+	}
+
+	ops, err := s.vService.GetOpsUntilOp(ctx, docID, opID)
+	if err != nil {
+		return "", err
+	}
+
+	doc := crdt.NewCRDTDoc()
+	for _, op := range ops {
+		_ = doc.Apply(crdt.Op{
+			ID:        op.ID,
+			DocID:     op.DocID,
+			UserID:    op.UserID,
+			OpType:    op.OpType,
+			CharID:    op.CharID,
+			Char:      op.Char,
+			AfterID:   op.AfterID,
+			IsDeleted: op.IsDeleted,
+			CreatedAt: op.CreatedAt,
+		})
+	}
+
+	return doc.ToText(), nil
 }

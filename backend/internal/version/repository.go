@@ -13,6 +13,7 @@ import (
 )
 
 type OpWithUser struct {
+	ID        string    `json:"id"`
 	OpType    string    `json:"op_type"`
 	CharID    string    `json:"char_id"`
 	Char      string    `json:"char"`
@@ -33,6 +34,7 @@ type Repository interface {
 	GetOpsAfter(ctx context.Context, docID string, offset int) ([]*Op, error)
 	GetTotalOpsCount(ctx context.Context, docID string) (int, error)
 	GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error)
+	GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*Op, error)
 }
 
 type postgresRepository struct {
@@ -191,7 +193,7 @@ func (r *postgresRepository) GetTotalOpsCount(ctx context.Context, docID string)
 
 func (r *postgresRepository) GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error) {
 	query := `
-		SELECT o.op_type, o.char_id, o.char, o.after_id, o.is_deleted, o.user_id, COALESCE(u.email, o.user_id::text), o.created_at
+		SELECT o.id, o.op_type, o.char_id, o.char, o.after_id, o.is_deleted, o.user_id, COALESCE(u.email, o.user_id::text), o.created_at
 		FROM ops_log o
 		LEFT JOIN users u ON o.user_id = u.id
 		WHERE o.doc_id = $1
@@ -206,7 +208,7 @@ func (r *postgresRepository) GetOpsWithUser(ctx context.Context, docID string) (
 	for rows.Next() {
 		var op OpWithUser
 		err := rows.Scan(
-			&op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.UserID, &op.Email, &op.CreatedAt,
+			&op.ID, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.UserID, &op.Email, &op.CreatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan op with user: %w", err)
@@ -214,4 +216,38 @@ func (r *postgresRepository) GetOpsWithUser(ctx context.Context, docID string) (
 		ops = append(ops, &op)
 	}
 	return ops, nil
+}
+
+func (r *postgresRepository) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*Op, error) {
+	var targetCreatedAt time.Time
+	const targetQ = `SELECT created_at FROM ops_log WHERE id = $1 AND doc_id = $2`
+	if err := r.pool.QueryRow(ctx, targetQ, opID, docID).Scan(&targetCreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errors.New("operation not found")
+		}
+		return nil, fmt.Errorf("failed to find target operation: %w", err)
+	}
+
+	const opsQ = `
+		SELECT id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
+		FROM ops_log
+		WHERE doc_id = $1 AND (created_at < $2 OR (created_at = $2 AND id <= $3))
+		ORDER BY created_at ASC, id ASC`
+	rows, err := r.pool.Query(ctx, opsQ, docID, targetCreatedAt, opID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query ops until target: %w", err)
+	}
+	defer rows.Close()
+
+	ops := make([]*Op, 0)
+	for rows.Next() {
+		var op Op
+		if err := rows.Scan(
+			&op.ID, &op.DocID, &op.UserID, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan op: %w", err)
+		}
+		ops = append(ops, &op)
+	}
+	return ops, rows.Err()
 }

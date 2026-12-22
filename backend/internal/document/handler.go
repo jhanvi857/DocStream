@@ -16,8 +16,7 @@ import (
 
 // ImageCleaner removes stored image objects when a document is deleted.
 type ImageCleaner interface {
-	ListObjectKeysForDoc(ctx context.Context, docID string) ([]string, error)
-	DeleteObjectKeys(ctx context.Context, keys []string)
+	ProcessOutbox(ctx context.Context)
 }
 
 // Handler serves HTTP endpoints for document resources.
@@ -158,6 +157,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 				pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
 				return
 			}
+			if strings.Contains(err.Error(), "invalid style") {
+				pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
+				return
+			}
 			pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
 			return
 		}
@@ -206,13 +209,6 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var imageKeys []string
-	if h.imageCleaner != nil {
-		if keys, listErr := h.imageCleaner.ListObjectKeysForDoc(r.Context(), id); listErr == nil {
-			imageKeys = keys
-		}
-	}
-
 	err := h.docService.Delete(r.Context(), id, userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
@@ -227,8 +223,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.imageCleaner != nil && len(imageKeys) > 0 {
-		h.imageCleaner.DeleteObjectKeys(r.Context(), imageKeys)
+	if h.imageCleaner != nil {
+		go h.imageCleaner.ProcessOutbox(context.Background())
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -377,4 +373,34 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(history)
+}
+
+// ReconstructVersion reconstructs the full document state at a given operation ID.
+func (h *Handler) ReconstructVersion(w http.ResponseWriter, r *http.Request) {
+	userID, _ := auth.GetUserIDFromContext(r.Context())
+
+	id := chi.URLParam(r, "id")
+	opID := strings.TrimSpace(r.URL.Query().Get("op_id"))
+	if id == "" || opID == "" {
+		pkgErrors.NewValidationError("missing document id or op_id").WriteJSON(w)
+		return
+	}
+
+	content, err := h.docService.ReconstructAt(r.Context(), id, userID, opID)
+	if err != nil {
+		if strings.Contains(err.Error(), "forbidden") {
+			pkgErrors.NewForbiddenError(err.Error()).WriteJSON(w)
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			pkgErrors.NewNotFoundError(err.Error()).WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]string{"content": content})
 }

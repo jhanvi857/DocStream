@@ -45,6 +45,7 @@ type Collaborator struct {
 
 // HistoryOp represents a user action formatted for history auditing.
 type HistoryOp struct {
+	ID        string    `json:"id,omitempty"`
 	OpType    string    `json:"opType"`
 	Char      string    `json:"char"`
 	Position  int       `json:"position"`

@@ -76,6 +76,10 @@ func (m *mockVersionService) GetOpsWithUser(ctx context.Context, docID string) (
 	return []*version.OpWithUser{}, nil
 }
 
+func (m *mockVersionService) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*version.Op, error) {
+	return []*version.Op{}, nil
+}
+
 // mockDocService mocks document.Service for permission validation bypass
 type mockDocService struct {
 	document.Service

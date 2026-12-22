@@ -156,6 +156,8 @@ func main() {
 	)
 	imageHandler := image.NewHandler(pgDB.Pool, docService, cwStore, cfg.ImageSigningSecret)
 	docHandler.SetImageCleaner(imageHandler)
+	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
+	go imageHandler.StartCleanupWorker(cleanupCtx)
 
 	// Initialize rate limiter (100 requests per 1 minute)
 	rateLimiter := pkgMiddleware.NewRateLimiter(100, 1*time.Minute, cfg.TrustedProxies...)
@@ -232,6 +234,7 @@ func main() {
 		r.Get("/documents/{id}", docHandler.Get)
 		r.Patch("/documents/{id}", docHandler.Update)
 		r.Get("/documents/{id}/history", docHandler.History)
+		r.Get("/documents/{id}/history/reconstruct", docHandler.ReconstructVersion)
 		r.Get("/documents/{id}/suggest", typeaheadHandler.SuggestWords)
 		r.Post("/documents/{id}/images/{imageID}/sign", imageHandler.Sign)
 	})
@@ -277,6 +280,9 @@ func main() {
 	// Shut down WebSocket Hub and active sessions
 	slog.Info("shutting down websocket hub...")
 	hub.Shutdown()
+
+	// Stop background image cleanup worker
+	cleanupCancel()
 
 	// Close typeahead service to flush WAL/snapshot to disk
 	slog.Info("closing typeahead service...")

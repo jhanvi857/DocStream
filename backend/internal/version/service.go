@@ -13,6 +13,7 @@ type Service interface {
 	GetOpsAfter(ctx context.Context, docID string, offset int) ([]*Op, error)
 	GetTotalOpsCount(ctx context.Context, docID string) (int, error)
 	GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error)
+	GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*Op, error)
 }
 
 type service struct {
@@ -70,4 +71,8 @@ func (s *service) GetTotalOpsCount(ctx context.Context, docID string) (int, erro
 
 func (s *service) GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error) {
 	return s.repo.GetOpsWithUser(ctx, docID)
+}
+
+func (s *service) GetOpsUntilOp(ctx context.Context, docID string, opID string) ([]*Op, error) {
+	return s.repo.GetOpsUntilOp(ctx, docID, opID)
 }
