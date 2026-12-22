@@ -2,6 +2,7 @@ package version
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,24 +66,32 @@ func (r *postgresRepository) SaveOp(ctx context.Context, op *Op) error {
 
 	if isValidUser {
 		query := `
-			INSERT INTO ops_log (id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+			INSERT INTO ops_log (id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
+			VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT (id) DO NOTHING`
 		_, err := r.pool.Exec(ctx, query,
 			opID, op.DocID, op.UserID, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt)
 		if err == nil {
 			return nil
 		}
+		return fmt.Errorf("failed to save op: %w", err)
 	}
 
-	// Fallback: If user_id is missing/invalid or FK constraint failed, substitute document owner_id
-	fallbackQuery := `
-		INSERT INTO ops_log (id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
-		SELECT $1, $2, d.owner_id, $3, $4, $5, $6, $7, $8, $9
-		FROM documents d WHERE d.id = $2`
-	_, fallbackErr := r.pool.Exec(ctx, fallbackQuery,
-		opID, op.DocID, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt)
-	if fallbackErr != nil {
-		return fmt.Errorf("failed to save op (original err: %w)", fallbackErr)
+	guestLabel := op.GuestLabel
+	if guestLabel == "" {
+		guestLabel = op.UserID
+	}
+	if guestLabel == "" {
+		guestLabel = "guest"
+	}
+
+	guestQuery := `
+		INSERT INTO ops_log (id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
+		VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO NOTHING`
+	if _, err := r.pool.Exec(ctx, guestQuery,
+		opID, op.DocID, guestLabel, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt); err != nil {
+		return fmt.Errorf("failed to save guest op: %w", err)
 	}
 	return nil
 }
@@ -93,7 +102,7 @@ func (r *postgresRepository) GetOpsSince(ctx context.Context, docID string, sinc
 	// Since CRDT operations are idempotent, applying already-applied operations is safe.
 	adjustedSince := since.Add(-5 * time.Minute)
 	query := `
-		SELECT id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
+		SELECT id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
 		FROM ops_log
 		WHERE doc_id = $1 AND created_at >= $2
 		ORDER BY created_at ASC, id ASC`
@@ -106,11 +115,18 @@ func (r *postgresRepository) GetOpsSince(ctx context.Context, docID string, sinc
 	ops := make([]*Op, 0)
 	for rows.Next() {
 		var op Op
+		var uid, guestLabel sql.NullString
 		err := rows.Scan(
-			&op.ID, &op.DocID, &op.UserID, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
+			&op.ID, &op.DocID, &uid, &guestLabel, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan op: %w", err)
+		}
+		if uid.Valid {
+			op.UserID = uid.String
+		} else if guestLabel.Valid {
+			op.UserID = guestLabel.String
+			op.GuestLabel = guestLabel.String
 		}
 		ops = append(ops, &op)
 	}
@@ -156,7 +172,7 @@ func (r *postgresRepository) SaveSnapshot(ctx context.Context, docID string, con
 
 func (r *postgresRepository) GetOpsAfter(ctx context.Context, docID string, offset int) ([]*Op, error) {
 	query := `
-		SELECT id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
+		SELECT id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
 		FROM ops_log
 		WHERE doc_id = $1
 		ORDER BY created_at ASC, id ASC
@@ -170,11 +186,18 @@ func (r *postgresRepository) GetOpsAfter(ctx context.Context, docID string, offs
 	ops := make([]*Op, 0)
 	for rows.Next() {
 		var op Op
+		var uid, guestLabel sql.NullString
 		err := rows.Scan(
-			&op.ID, &op.DocID, &op.UserID, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
+			&op.ID, &op.DocID, &uid, &guestLabel, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan op: %w", err)
+		}
+		if uid.Valid {
+			op.UserID = uid.String
+		} else if guestLabel.Valid {
+			op.UserID = guestLabel.String
+			op.GuestLabel = guestLabel.String
 		}
 		ops = append(ops, &op)
 	}
@@ -193,7 +216,7 @@ func (r *postgresRepository) GetTotalOpsCount(ctx context.Context, docID string)
 
 func (r *postgresRepository) GetOpsWithUser(ctx context.Context, docID string) ([]*OpWithUser, error) {
 	query := `
-		SELECT o.id, o.op_type, o.char_id, o.char, o.after_id, o.is_deleted, o.user_id, COALESCE(u.email, o.user_id::text), o.created_at
+		SELECT o.id, o.op_type, o.char_id, o.char, o.after_id, o.is_deleted, COALESCE(o.user_id::text, o.guest_label, 'guest'), COALESCE(u.email, o.guest_label, 'Guest'), o.created_at
 		FROM ops_log o
 		LEFT JOIN users u ON o.user_id = u.id
 		WHERE o.doc_id = $1
@@ -229,7 +252,7 @@ func (r *postgresRepository) GetOpsUntilOp(ctx context.Context, docID string, op
 	}
 
 	const opsQ = `
-		SELECT id, doc_id, user_id, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
+		SELECT id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at
 		FROM ops_log
 		WHERE doc_id = $1 AND (created_at < $2 OR (created_at = $2 AND id <= $3))
 		ORDER BY created_at ASC, id ASC`
@@ -242,10 +265,17 @@ func (r *postgresRepository) GetOpsUntilOp(ctx context.Context, docID string, op
 	ops := make([]*Op, 0)
 	for rows.Next() {
 		var op Op
+		var uid, guestLabel sql.NullString
 		if err := rows.Scan(
-			&op.ID, &op.DocID, &op.UserID, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
+			&op.ID, &op.DocID, &uid, &guestLabel, &op.OpType, &op.CharID, &op.Char, &op.AfterID, &op.IsDeleted, &op.VectorClock, &op.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan op: %w", err)
+		}
+		if uid.Valid {
+			op.UserID = uid.String
+		} else if guestLabel.Valid {
+			op.UserID = guestLabel.String
+			op.GuestLabel = guestLabel.String
 		}
 		ops = append(ops, &op)
 	}

@@ -1,0 +1,2 @@
+ALTER TABLE ops_log DROP COLUMN IF EXISTS guest_label;
+ALTER TABLE ops_log ALTER COLUMN user_id SET NOT NULL;

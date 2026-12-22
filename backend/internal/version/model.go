@@ -9,6 +9,7 @@ type Op struct {
 	ID          string          `json:"id"`
 	DocID       string          `json:"doc_id"`
 	UserID      string          `json:"user_id"`
+	GuestLabel  string          `json:"guest_label,omitempty"`
 	OpType      string          `json:"op_type"` // "insert" or "delete"
 	CharID      string          `json:"char_id"`
 	Char        string          `json:"char"`
