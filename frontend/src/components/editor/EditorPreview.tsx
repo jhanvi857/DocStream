@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { DocumentItem } from "../dashboard/DocGrid";
-import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, deleteDocumentImage, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
+import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, deleteDocumentImage, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
 import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock } from "@/lib/crdt";
 import { DOC_TEMPLATES } from "@/lib/templates";
 import { exportDocumentAsMarkdown, exportDocumentAsPDF } from "@/lib/exportDoc";
@@ -65,6 +65,94 @@ export default function EditorPreview({
   const crdtRef = useRef<CRDTDoc>(new CRDTDoc(doc.id));
   const clockRef = useRef(0);
   const userIDRef = useRef("");
+  const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map());
+  const signingInFlightRef = useRef<Map<string, Promise<string | null>>>(new Map());
+
+  const isSignedUrlExpiring = (src: string): boolean => {
+    if (!src) return true;
+    try {
+      const parsed = new URL(src, window.location.origin);
+      const exp = Number(parsed.searchParams.get("expires") || "0");
+      if (!exp || Number.isNaN(exp)) return true;
+      return exp * 1000 <= Date.now() + 5 * 60 * 1000;
+    } catch {
+      return true;
+    }
+  };
+
+  const getFreshImageUrl = (imageId: string): Promise<string | null> => {
+    const cached = signedUrlCacheRef.current.get(imageId);
+    if (cached && cached.expiresAt * 1000 > Date.now() + 60 * 1000) {
+      return Promise.resolve(cached.url);
+    }
+    const existing = signingInFlightRef.current.get(imageId);
+    if (existing) return existing;
+
+    const p = signDocumentImage(doc.id, imageId)
+      .then((res) => {
+        signedUrlCacheRef.current.set(imageId, { url: res.url, expiresAt: res.expires_at });
+        return res.url;
+      })
+      .catch((err) => {
+        console.warn("Failed to refresh signed image URL:", err);
+        return null;
+      })
+      .finally(() => {
+        signingInFlightRef.current.delete(imageId);
+      });
+
+    signingInFlightRef.current.set(imageId, p);
+    return p;
+  };
+
+  const refreshImageURLsInEditor = () => {
+    const root = editorRef.current;
+    if (!root) return;
+    const figures = root.querySelectorAll('figure[data-crdt-block="image"][data-image-id]');
+    figures.forEach((figure) => {
+      const imageId = figure.getAttribute("data-image-id");
+      const img = figure.querySelector("img");
+      if (!imageId || !img) return;
+
+      const cached = signedUrlCacheRef.current.get(imageId);
+      if (cached && cached.expiresAt * 1000 > Date.now() + 60 * 1000) {
+        if (img.getAttribute("src") !== cached.url) {
+          img.src = cached.url;
+        }
+      } else if (isSignedUrlExpiring(img.getAttribute("src") || "")) {
+        void getFreshImageUrl(imageId).then((freshUrl) => {
+          if (freshUrl && img.isConnected) {
+            img.src = freshUrl;
+          }
+        });
+      }
+
+      if (!img.dataset.retryBound) {
+        img.dataset.retryBound = "1";
+        img.addEventListener("error", () => {
+          signedUrlCacheRef.current.delete(imageId);
+          void getFreshImageUrl(imageId).then((freshUrl) => {
+            if (freshUrl && img.isConnected && img.src !== freshUrl) {
+              img.src = freshUrl;
+            }
+          });
+        });
+      }
+    });
+  };
+
+  const getCanonicalEditorHTML = (el: HTMLElement): string => {
+    const clone = el.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('figure[data-crdt-block="image"][data-src]').forEach((fig) => {
+      const canonicalSrc = fig.getAttribute("data-src");
+      const img = fig.querySelector("img");
+      if (canonicalSrc && img) {
+        img.setAttribute("src", canonicalSrc);
+        img.removeAttribute("data-retry-bound");
+      }
+    });
+    return clone.innerHTML || "";
+  };
 
   // UI States
   const [title, setTitle] = useState(doc.title);
@@ -155,6 +243,7 @@ export default function EditorPreview({
       time: string;
       timestamp: number;
       isNewline?: boolean;
+      lastOpId?: string;
     }> = [];
 
     for (const op of sortedOps) {
@@ -185,6 +274,7 @@ export default function EditorPreview({
       if (isSameSession) {
         last.timestamp = timestamp;
         last.time = opTime;
+        if (op.id) last.lastOpId = op.id;
 
         if (opTypeNorm === "delete") {
           // Absorb typo backspaces into active insertion string if available
@@ -201,6 +291,7 @@ export default function EditorPreview({
               count: 1,
               time: opTime,
               timestamp,
+              lastOpId: op.id,
             });
           }
         } else if (isNewlineOp) {
@@ -215,6 +306,7 @@ export default function EditorPreview({
               count: 1,
               time: opTime,
               timestamp,
+              lastOpId: op.id,
             });
           }
         } else {
@@ -230,6 +322,7 @@ export default function EditorPreview({
               count: 1,
               time: opTime,
               timestamp,
+              lastOpId: op.id,
             });
           }
         }
@@ -243,6 +336,7 @@ export default function EditorPreview({
             count: 1,
             time: opTime,
             timestamp,
+            lastOpId: op.id,
           });
         } else {
           grouped.push({
@@ -253,6 +347,7 @@ export default function EditorPreview({
             time: opTime,
             timestamp,
             isNewline: isNewlineOp,
+            lastOpId: op.id,
           });
         }
       }
@@ -548,6 +643,7 @@ export default function EditorPreview({
               editorRef.current.innerHTML = initialHtml;
               undoStackRef.current = [initialHtml];
               redoStackRef.current = [];
+              refreshImageURLsInEditor();
               updateOutline();
             }
             break;
@@ -618,6 +714,7 @@ export default function EditorPreview({
                 }
 
                 editorRef.current.innerHTML = formatCRDTToHTML(content) || "<p></p>";
+                refreshImageURLsInEditor();
 
                 if (hasFocus) {
                   setCaretPosition(editorRef.current, adjustedCaret);
@@ -998,6 +1095,7 @@ export default function EditorPreview({
     setUploadingImage(true);
     try {
       const uploaded = await uploadDocumentImage(doc.id, file);
+      signedUrlCacheRef.current.set(uploaded.id, { url: uploaded.url, expiresAt: uploaded.expires_at });
       const blockHtml = serializeImageBlock({
         type: "image",
         id: uploaded.id,
@@ -1111,7 +1209,7 @@ export default function EditorPreview({
     setSaveStatus(prev => (prev === "saving" ? prev : "saving"));
 
     // Extract HTML content from contenteditable DOM to preserve rich text and block formatting (h1, h2, h3, lists)
-    const rawText = editorRef.current.innerHTML || "";
+    const rawText = getCanonicalEditorHTML(editorRef.current);
     const newText = rawText.replace(/\r\n/g, "\n").replace(/&nbsp;/gi, "\u00A0");
     const oldText = crdtRef.current.toText();
 
@@ -2913,16 +3011,19 @@ export default function EditorPreview({
       <AnimatePresence>
         {showHistoryModal && (
           <VersionHistoryModal
+            docId={doc.id}
             docTitle={title}
             entries={groupedHistoryOps}
             currentPlainText={historyPreviewText}
             userRole={userRole}
             onClose={() => setShowHistoryModal(false)}
             onReload={fetchHistoryLog}
-            onRestoreVersion={(snippetText) => {
+            onRestoreVersion={(reconstructedContent) => {
               if (!editorRef.current || userRole === "viewer") return;
-              editorRef.current.innerHTML = formatCRDTToHTML(snippetText);
+              editorRef.current.innerHTML = formatCRDTToHTML(reconstructedContent) || "<p></p>";
               handleInput();
+              refreshImageURLsInEditor();
+              updateOutline();
             }}
           />
         )}

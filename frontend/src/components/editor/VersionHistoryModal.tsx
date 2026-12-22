@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { X, RotateCcw, Check, RefreshCw, Clock } from "lucide-react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { reconstructDocumentVersion } from "@/lib/api";
 
 export interface HistorySessionEntry {
   userName: string;
@@ -12,21 +13,24 @@ export interface HistorySessionEntry {
   time: string;
   timestamp: number;
   isNewline?: boolean;
+  lastOpId?: string;
 }
 
 interface VersionHistoryModalProps {
+  docId: string;
   docTitle: string;
   entries: HistorySessionEntry[];
   currentPlainText: string;
   userRole: "owner" | "editor" | "viewer";
   onClose: () => void;
   onReload: () => void;
-  onRestoreVersion: (snippetText: string) => void;
+  onRestoreVersion: (reconstructedContent: string) => void;
 }
 
 const easeCurve = [0.22, 1, 0.36, 1] as const;
 
 export default function VersionHistoryModal({
+  docId,
   docTitle,
   entries,
   currentPlainText,
@@ -38,6 +42,10 @@ export default function VersionHistoryModal({
   const shouldReduceMotion = useReducedMotion();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [restoredIndex, setRestoredIndex] = useState<number | null>(null);
+  const [confirmingIndex, setConfirmingIndex] = useState<number | null>(null);
+  const [reconstructedText, setReconstructedText] = useState<string | null>(null);
+  const [isReconstructing, setIsReconstructing] = useState(false);
+  const [reconstructError, setReconstructError] = useState<string | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -75,16 +83,61 @@ export default function VersionHistoryModal({
 
   const selectedEntry = entries[selectedIndex] || null;
 
-  const handleRestore = (idx: number) => {
-    const entry = entries[idx];
-    if (!entry) return;
-    if (entry.opType === "insert" && entry.text) {
-      onRestoreVersion(entry.text);
+  useEffect(() => {
+    setConfirmingIndex(null);
+    setReconstructError(null);
+    const opId = selectedEntry?.lastOpId;
+    if (!opId) {
+      setReconstructedText(null);
+      return;
     }
-    setRestoredIndex(idx);
-    window.setTimeout(() => {
-      setRestoredIndex(null);
-    }, 2000);
+
+    let cancelled = false;
+    setIsReconstructing(true);
+    reconstructDocumentVersion(docId, opId)
+      .then((res) => {
+        if (!cancelled) {
+          setReconstructedText(res.content);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setReconstructError(err instanceof Error ? err.message : "Failed to reconstruct version");
+          setReconstructedText(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsReconstructing(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [docId, selectedEntry?.lastOpId]);
+
+  const handleRestore = async (idx: number) => {
+    const entry = entries[idx];
+    if (!entry || !entry.lastOpId) return;
+
+    if (confirmingIndex !== idx) {
+      setConfirmingIndex(idx);
+      return;
+    }
+
+    setConfirmingIndex(null);
+    try {
+      const content =
+        idx === selectedIndex && reconstructedText !== null
+          ? reconstructedText
+          : (await reconstructDocumentVersion(docId, entry.lastOpId)).content;
+      onRestoreVersion(content);
+      setRestoredIndex(idx);
+      window.setTimeout(() => {
+        setRestoredIndex(null);
+      }, 2000);
+    } catch (err) {
+      setReconstructError(err instanceof Error ? err.message : "Failed to restore version");
+    }
   };
 
   return (
@@ -202,25 +255,32 @@ export default function VersionHistoryModal({
                                   </div>
                                 </div>
 
-                                {isSelected && userRole !== "viewer" && item.opType === "insert" && item.text && (
+                                {isSelected && userRole !== "viewer" && item.lastOpId && (
                                   <motion.button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleRestore(item.flatIndex);
+                                      void handleRestore(item.flatIndex);
                                     }}
                                     whileHover={shouldReduceMotion ? undefined : { y: -1 }}
                                     whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
                                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors shrink-0 cursor-pointer ${
                                       isRestored
                                         ? "bg-sage text-white"
-                                        : "bg-terracotta hover:bg-terracotta-hover text-white"
+                                        : confirmingIndex === item.flatIndex
+                                          ? "bg-amber-600 hover:bg-amber-700 text-white"
+                                          : "bg-terracotta hover:bg-terracotta-hover text-white"
                                     }`}
                                   >
                                     {isRestored ? (
                                       <>
                                         <Check className="h-3 w-3" />
                                         <span>Restored</span>
+                                      </>
+                                    ) : confirmingIndex === item.flatIndex ? (
+                                      <>
+                                        <RotateCcw className="h-3 w-3" />
+                                        <span>Confirm?</span>
                                       </>
                                     ) : (
                                       <>
@@ -278,6 +338,23 @@ export default function VersionHistoryModal({
                         </p>
                       )}
                     </div>
+
+                    {selectedEntry.lastOpId && (
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-muted mb-1.5">
+                          Full document at this point
+                        </div>
+                        {isReconstructing ? (
+                          <p className="text-xs text-muted italic">Reconstructing snapshot...</p>
+                        ) : reconstructError ? (
+                          <p className="text-xs text-red-600">{reconstructError}</p>
+                        ) : reconstructedText !== null ? (
+                          <p className="font-serif-body text-xs text-ink leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-paper/50 p-3">
+                            {reconstructedText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || "(Empty document)"}
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
 
                     {currentPlainText && (
                       <div>

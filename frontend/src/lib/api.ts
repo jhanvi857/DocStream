@@ -40,6 +40,7 @@ export interface Document {
 }
 
 export interface HistoryOp {
+  id?: string;
   opType: string;
   char: string;
   position: number;
@@ -350,6 +351,12 @@ export async function signDocumentImage(id: string, imageId: string): Promise<Up
     ...data,
     url: data.url.startsWith("http") ? data.url : `${API_BASE_URL}${data.url}`,
   };
+}
+
+export async function reconstructDocumentVersion(id: string, opId: string): Promise<{ content: string }> {
+  return fetchAPI<{ content: string }>(
+    `/documents/${id}/history/reconstruct?op_id=${encodeURIComponent(opId)}`
+  );
 }
 
 export async function deleteDocumentImage(docId: string, imageId: string): Promise<void> {
