@@ -9,15 +9,17 @@ import (
 
 	"docstream/internal/crdt"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
-// wrap a collab operation or style update with the publishing server's instance ID.
+// wrap a collab operation, style update, or permission revocation with the publishing server's instance ID.
 type RedisMessage struct {
 	SenderInstanceID string          `json:"sender_instance_id"`
 	Type             string          `json:"type,omitempty"`
 	Op               crdt.Op         `json:"op"`
 	StylePayload     json.RawMessage `json:"style_payload,omitempty"`
+	UserID           string          `json:"user_id,omitempty"`
 }
 
 // coordinate Redis publication and subscription channels.
@@ -72,6 +74,55 @@ func (rps *RedisPubSub) PublishStyle(ctx context.Context, docID string, stylePay
 	}
 
 	return nil
+}
+
+// PublishPermissionRevoked broadcasts a permission change onto the doc Redis channel so all instances re-verify active clients.
+func (rps *RedisPubSub) PublishPermissionRevoked(ctx context.Context, docID, userID string) error {
+	if rps == nil || rps.client == nil {
+		return nil
+	}
+	msg := RedisMessage{
+		SenderInstanceID: rps.instanceID,
+		Type:             "permission_revoked",
+		UserID:           userID,
+	}
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("failed to marshal permission revocation: %w", err)
+	}
+	channel := fmt.Sprintf("doc:%s", docID)
+	return rps.client.Publish(ctx, channel, payload).Err()
+}
+
+// IssueWSTicket stores a short-lived, single-use WebSocket ticket in Redis bound to userID and docID.
+func (rps *RedisPubSub) IssueWSTicket(ctx context.Context, userID, docID string) (string, error) {
+	if rps == nil || rps.client == nil {
+		return "", fmt.Errorf("redis unavailable")
+	}
+	ticket := uuid.New().String()
+	key := fmt.Sprintf("ws:ticket:%s", ticket)
+	val := fmt.Sprintf("%s:%s", userID, docID)
+	if err := rps.client.Set(ctx, key, val, 30*time.Second).Err(); err != nil {
+		return "", fmt.Errorf("failed to store ws ticket: %w", err)
+	}
+	return ticket, nil
+}
+
+// ConsumeWSTicket atomically retrieves and deletes a single-use WebSocket ticket, verifying it matches expectedDocID.
+func (rps *RedisPubSub) ConsumeWSTicket(ctx context.Context, ticket, expectedDocID string) (string, error) {
+	if rps == nil || rps.client == nil || ticket == "" {
+		return "", fmt.Errorf("invalid ticket")
+	}
+	key := fmt.Sprintf("ws:ticket:%s", ticket)
+	val, err := rps.client.GetDel(ctx, key).Result()
+	if err != nil {
+		return "", fmt.Errorf("ticket invalid or expired: %w", err)
+	}
+	parts := strings.SplitN(val, ":", 2)
+	if len(parts) != 2 || parts[1] != expectedDocID || parts[0] == "" {
+		return "", fmt.Errorf("ticket document mismatch")
+	}
+	return parts[0], nil
 }
 
 // PresenceEntry represents a presence record stored in Redis.

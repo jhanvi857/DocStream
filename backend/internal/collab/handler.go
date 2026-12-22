@@ -1,6 +1,7 @@
 package collab
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -32,7 +33,42 @@ func NewHandler(hub *Hub, docService document.Service, tokenManager *auth.TokenM
 	}
 }
 
-// ServeWS authenticates token parameters, validates document membership, upgrades to websocket, and registers client to Hub.
+// IssueTicket mints a short-lived, single-use WebSocket ticket for an authenticated user.
+func (h *Handler) IssueTicket(w http.ResponseWriter, r *http.Request) {
+	userID, ok := auth.GetUserIDFromContext(r.Context())
+	if !ok || userID == "" {
+		pkgErrors.NewUnauthorizedError("unauthorized").WriteJSON(w)
+		return
+	}
+
+	docID := chi.URLParam(r, "id")
+	if docID == "" {
+		pkgErrors.NewValidationError("missing document id").WriteJSON(w)
+		return
+	}
+
+	hasAccess, err := h.docService.VerifyPermission(r.Context(), docID, userID, document.RoleViewer)
+	if err != nil {
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
+		return
+	}
+	if !hasAccess {
+		pkgErrors.NewForbiddenError("insufficient permissions").WriteJSON(w)
+		return
+	}
+
+	ticket, err := h.hub.pubSub.IssueWSTicket(r.Context(), userID, docID)
+	if err != nil {
+		pkgErrors.NewInternalError("failed to issue websocket ticket").WriteJSON(w)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+}
+
+// ServeWS authenticates ticket parameters, validates document membership, upgrades to websocket, and registers client to Hub.
 func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	docID := chi.URLParam(r, "id")
 	if docID == "" {
@@ -40,14 +76,16 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Authenticate query parameter token (optional for public documents)
+	// 1. Authenticate single-use ticket parameter (omitted for public document guests)
 	var userID string
-	tokenStr := r.URL.Query().Get("token")
-	if tokenStr != "" {
-		claims, err := h.tokenManager.ValidateAccessToken(tokenStr)
-		if err == nil {
-			userID = claims.UserID
+	ticketStr := r.URL.Query().Get("ticket")
+	if ticketStr != "" {
+		uid, err := h.hub.pubSub.ConsumeWSTicket(r.Context(), ticketStr, docID)
+		if err != nil {
+			pkgErrors.NewUnauthorizedError("invalid or expired websocket ticket").WriteJSON(w)
+			return
 		}
+		userID = uid
 	}
 
 	// 2. Validate document access permissions (must be viewer or above)
@@ -68,10 +106,10 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If guest, assign a random guest ID and set isPendingAuth if token was omitted from handshake
+	// If guest, assign a random guest ID and set isPendingAuth if ticket was omitted from handshake
 	isPendingAuth := false
 	if userID == "" {
-		isPendingAuth = (tokenStr == "")
+		isPendingAuth = (ticketStr == "")
 		userID = "guest-" + uuid.New().String()[:8]
 	}
 

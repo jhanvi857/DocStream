@@ -19,7 +19,20 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"nhooyr.io/websocket"
 )
+
+type lifecycleKind int
+
+const (
+	lifecycleJoin lifecycleKind = iota
+	lifecycleLeave
+)
+
+type lifecycleEvent struct {
+	kind   lifecycleKind
+	client *Client
+}
 
 // coordinate real-time sync and presence for a single active document.
 type Session struct {
@@ -28,12 +41,16 @@ type Session struct {
 	crdtDoc         *crdt.CRDTDoc
 	mu              sync.RWMutex
 	vService        version.Service
+	docService      document.Service
 	snapshotVersion int
 	loadedChan      chan struct{}
 	loadErr         error
 	pubSub          *RedisPubSub
 	cancelSub       context.CancelFunc
 	opsChan         chan hubMessage
+	lifecycleMu     sync.Mutex
+	lifecycleQueue  []lifecycleEvent
+	lifecycleNotify chan struct{}
 
 	// Presence + Cursor tracking (in-memory only)
 	cursors map[string]int // client.id -> cursor index
@@ -55,12 +72,61 @@ func NewSession(docID string, vService version.Service, pubSub *RedisPubSub) *Se
 		loadedChan:      make(chan struct{}),
 		cursors:         make(map[string]int),
 		opsChan:         make(chan hubMessage, 1000),
+		lifecycleNotify: make(chan struct{}, 1),
 		dirty:           true,
 		wordsTrie:       trie.NewTrie(10000),
 	}
 }
 
-// StartWorker spins up the worker goroutine to process operations sequentially.
+// EnqueueJoin queues a client join on the session's dedicated lifecycle queue without blocking Hub.Run.
+func (s *Session) EnqueueJoin(client *Client) {
+	s.enqueueLifecycle(lifecycleEvent{kind: lifecycleJoin, client: client})
+}
+
+// EnqueueLeave queues a client leave on the session's dedicated lifecycle queue without blocking Hub.Run.
+func (s *Session) EnqueueLeave(client *Client) {
+	s.enqueueLifecycle(lifecycleEvent{kind: lifecycleLeave, client: client})
+}
+
+func (s *Session) enqueueLifecycle(ev lifecycleEvent) {
+	s.lifecycleMu.Lock()
+	s.lifecycleQueue = append(s.lifecycleQueue, ev)
+	s.lifecycleMu.Unlock()
+	select {
+	case s.lifecycleNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) drainLifecycle(h *Hub) {
+	for {
+		s.lifecycleMu.Lock()
+		if len(s.lifecycleQueue) == 0 {
+			s.lifecycleMu.Unlock()
+			return
+		}
+		events := s.lifecycleQueue
+		s.lifecycleQueue = nil
+		s.lifecycleMu.Unlock()
+
+		for _, ev := range events {
+			switch ev.kind {
+			case lifecycleJoin:
+				s.Join(ev.client)
+			case lifecycleLeave:
+				s.Leave(ev.client)
+				if s.IsEmpty() {
+					select {
+					case h.sessionEmpty <- s:
+					case <-h.quit:
+					}
+				}
+			}
+		}
+	}
+}
+
+// StartWorker spins up the worker goroutine to process lifecycle and operation events sequentially.
 func (s *Session) StartWorker(h *Hub) {
 	go func() {
 		<-s.loadedChan
@@ -70,8 +136,18 @@ func (s *Session) StartWorker(h *Hub) {
 		if failed {
 			return
 		}
-		for hm := range s.opsChan {
-			h.handleSessionMessage(s, hm)
+		for {
+			s.drainLifecycle(h)
+			select {
+			case <-s.lifecycleNotify:
+				s.drainLifecycle(h)
+			case hm, ok := <-s.opsChan:
+				if !ok {
+					return
+				}
+				s.drainLifecycle(h)
+				h.handleSessionMessage(s, hm)
+			}
 		}
 	}()
 }
@@ -109,6 +185,10 @@ func (s *Session) StartSubscriber(ctx context.Context, rps *RedisPubSub) {
 					slog.Error("failed to unmarshal redis message", "error", err, "docID", s.docID)
 					continue
 				}
+				if rmsg.Type == "permission_revoked" {
+					s.HandlePermissionRevoked(subCtx, rmsg.UserID)
+					continue
+				}
 				if rmsg.SenderInstanceID == rps.instanceID {
 					continue
 				}
@@ -144,9 +224,8 @@ func (s *Session) broadcastLocalStyle(stylePayload json.RawMessage, exclude *Cli
 		Payload: stylePayload,
 	}
 
+	var slowClients []*Client
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	for c := range s.clients {
 		if c == exclude {
 			continue
@@ -154,8 +233,48 @@ func (s *Session) broadcastLocalStyle(stylePayload json.RawMessage, exclude *Cli
 		select {
 		case c.send <- wsMsg:
 		default:
-			slog.Warn("client send channel full during style broadcast; dropping", "userID", c.userID, "docID", s.docID)
+			slog.Warn("client send channel full during style broadcast; closing slow client", "userID", c.userID, "docID", s.docID)
+			slowClients = append(slowClients, c)
 		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
+	}
+}
+
+// HandlePermissionRevoked re-verifies connected clients and closes or updates any whose access changed.
+func (s *Session) HandlePermissionRevoked(ctx context.Context, targetUserID string) {
+	if s.docService == nil {
+		return
+	}
+
+	s.mu.RLock()
+	clients := make([]*Client, 0, len(s.clients))
+	for c := range s.clients {
+		if targetUserID == "" || c.UserID() == targetUserID {
+			clients = append(clients, c)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range clients {
+		uid := c.UserID()
+		// Guests use a non-UUID prefix; pass empty userID to GetRole for public-access check.
+		lookupUID := uid
+		if strings.HasPrefix(uid, "guest-") {
+			lookupUID = ""
+		}
+		newRole, err := s.docService.GetRole(ctx, s.docID, lookupUID)
+		if err != nil {
+			slog.Info("disconnecting client after permission revocation", "userID", uid, "docID", s.docID)
+			_ = c.conn.Close(websocket.StatusPolicyViolation, "access revoked")
+			continue
+		}
+		c.mu.Lock()
+		c.role = newRole
+		c.mu.Unlock()
 	}
 }
 
@@ -508,15 +627,39 @@ func (s *Session) trySend(client *Client, msg ws.Message) {
 	select {
 	case client.send <- msg:
 	default:
-		slog.Warn("client send channel full; dropping message", "userID", client.userID, "docID", s.docID, "type", msg.Type)
+		slog.Warn("client send channel full; closing slow client", "userID", client.userID, "docID", s.docID, "type", msg.Type)
+		go func(c *Client) {
+			_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
+		}(client)
+	}
+}
+
+// SendToClient safely sends a message to a single client if still in the session.
+func (s *Session) SendToClient(client *Client, msg ws.Message) {
+	s.mu.RLock()
+	_, ok := s.clients[client]
+	if !ok {
+		s.mu.RUnlock()
+		return
+	}
+	var slow bool
+	select {
+	case client.send <- msg:
+	default:
+		slow = true
+	}
+	s.mu.RUnlock()
+
+	if slow {
+		slog.Warn("client send channel full; closing slow client", "userID", client.userID, "docID", s.docID, "type", msg.Type)
+		_ = client.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 }
 
 // distribute a message to all clients in the session, optionally skipping a target client.
 func (s *Session) Broadcast(msg ws.Message, excludeClient *Client) {
+	var slowClients []*Client
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	for client := range s.clients {
 		if excludeClient != nil && client.id == excludeClient.id {
 			continue
@@ -524,8 +667,14 @@ func (s *Session) Broadcast(msg ws.Message, excludeClient *Client) {
 		select {
 		case client.send <- msg:
 		default:
-			slog.Warn("client send channel full; dropping message", "userID", client.userID, "docID", s.docID)
+			slog.Warn("client send channel full; closing slow client", "userID", client.userID, "docID", s.docID)
+			slowClients = append(slowClients, client)
 		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 }
 
@@ -540,8 +689,9 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 	)
 	defer span.End()
 
+	var slowClients []*Client
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	// Always override with server-side time to eliminate client clock-drift / timezone bugs
 	// Doing this under the lock ensures strict monotonic ordering and prevents a gap between
@@ -550,6 +700,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 
 	// 1. Validate operation type before persisting
 	if op.OpType != "insert" && op.OpType != "delete" {
+		s.mu.Unlock()
 		err := fmt.Errorf("unknown operation type: %s", op.OpType)
 		span.RecordError(err)
 		return err
@@ -585,6 +736,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 
 	shouldSnapshot, err := s.vService.PersistOp(persistCtx, dbOp)
 	if err != nil {
+		s.mu.Unlock()
 		span.RecordError(err)
 		slog.Error("failed to persist operation in DB", "error", err, "docID", s.docID)
 		return err
@@ -592,6 +744,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 
 	// 3. Apply operational changes locally
 	if err := s.crdtDoc.Apply(op); err != nil {
+		s.mu.Unlock()
 		span.RecordError(err)
 		return err
 	}
@@ -599,7 +752,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 
 	// 4. Publish operation to Redis Pub/Sub channel synchronously to preserve per-session ordering
 	if s.pubSub != nil {
-		pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		pubCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := s.pubSub.PublishOp(pubCtx, s.docID, op); err != nil {
 			slog.Error("failed to publish operation to Redis Pub/Sub", "error", err, "docID", s.docID)
 		}
@@ -627,6 +780,7 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 	// 5. Format operation message for fan-out
 	payload, err := json.Marshal(op)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
@@ -636,7 +790,25 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 		Payload: payload,
 	}
 
-	// 6. Broadcast to sibling connections
+	// 6. Send ACK to originating client and broadcast to sibling connections
+	if excludeClient != nil && s.clients[excludeClient] {
+		ackPayload, _ := json.Marshal(ws.AckPayload{
+			OpID:   op.ID,
+			CharID: op.CharID,
+		})
+		ackMsg := ws.Message{
+			Type:    ws.MsgTypeAck,
+			DocID:   s.docID,
+			Payload: ackPayload,
+		}
+		select {
+		case excludeClient.send <- ackMsg:
+		default:
+			slog.Warn("client send channel full during ack; closing slow client", "userID", excludeClient.userID)
+			slowClients = append(slowClients, excludeClient)
+		}
+	}
+
 	for client := range s.clients {
 		if excludeClient != nil && client.id == excludeClient.id {
 			continue
@@ -644,8 +816,14 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 		select {
 		case client.send <- msg:
 		default:
-			slog.Warn("client send channel full during op broadcast; dropping", "userID", client.userID)
+			slog.Warn("client send channel full during op broadcast; closing slow client", "userID", client.userID)
+			slowClients = append(slowClients, client)
 		}
+	}
+	s.mu.Unlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 
 	return nil
@@ -662,11 +840,13 @@ func (s *Session) ApplyRemoteOp(ctx context.Context, op crdt.Op) error {
 	)
 	defer span.End()
 
+	var slowClients []*Client
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	// 1. Apply CRDT changes locally in memory
 	if err := s.crdtDoc.Apply(op); err != nil {
+		s.mu.Unlock()
 		span.RecordError(err)
 		return err
 	}
@@ -675,6 +855,7 @@ func (s *Session) ApplyRemoteOp(ctx context.Context, op crdt.Op) error {
 	// 2. Format operation message for fan-out
 	payload, err := json.Marshal(op)
 	if err != nil {
+		s.mu.Unlock()
 		span.RecordError(err)
 		return err
 	}
@@ -690,8 +871,14 @@ func (s *Session) ApplyRemoteOp(ctx context.Context, op crdt.Op) error {
 		select {
 		case client.send <- msg:
 		default:
-			slog.Warn("client send channel full during remote op broadcast; dropping", "userID", client.userID)
+			slog.Warn("client send channel full during remote op broadcast; closing slow client", "userID", client.userID)
+			slowClients = append(slowClients, client)
 		}
+	}
+	s.mu.Unlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 
 	return nil

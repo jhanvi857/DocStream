@@ -139,22 +139,31 @@ func TestWebSocket_Collaboration(t *testing.T) {
 	server := httptest.NewServer(r)
 	defer server.Close()
 
-	// Convert http:// to ws://
-	wsURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc1?token=" + tokens.AccessToken
+	// Convert http:// to ws:// (auth happens via post-handshake auth message)
+	wsURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc1"
 
-	// 3. Connect Client 1
+	// 3. Connect Client 1 and authenticate
 	c1, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("Client 1 dial failed: %v", err)
 	}
 	defer c1.Close(websocket.StatusGoingAway, "")
 
-	// 4. Connect Client 2 (using same token for simplicity)
+	authPayload, _ := json.Marshal(ws.AuthPayload{Token: tokens.AccessToken})
+	authBytes, _ := json.Marshal(ws.Message{Type: ws.MsgTypeAuth, DocID: "doc1", Payload: authPayload})
+	if err := c1.Write(ctx, websocket.MessageText, authBytes); err != nil {
+		t.Fatalf("Client 1 auth write failed: %v", err)
+	}
+
+	// 4. Connect Client 2 and authenticate
 	c2, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("Client 2 dial failed: %v", err)
 	}
 	defer c2.Close(websocket.StatusGoingAway, "")
+	if err := c2.Write(ctx, websocket.MessageText, authBytes); err != nil {
+		t.Fatalf("Client 2 auth write failed: %v", err)
+	}
 
 	// 5. Send Sync on Client 1
 	syncReq1 := ws.Message{
@@ -314,22 +323,31 @@ func TestPresence_NoGuestOnAuth(t *testing.T) {
 	server := httptest.NewServer(r)
 	defer server.Close()
 
-	wsURL1 := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc-presence-1?token=" + tokens1.AccessToken
-	wsURL2 := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc-presence-1?token=" + tokens2.AccessToken
+	wsURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws/document/doc-presence-1"
 
-	// Connect Client 1
-	c1, _, err := websocket.Dial(ctx, wsURL1, nil)
+	// Connect Client 1 and authenticate
+	c1, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("Client 1 dial failed: %v", err)
 	}
 	defer c1.Close(websocket.StatusGoingAway, "")
+	authP1, _ := json.Marshal(ws.AuthPayload{Token: tokens1.AccessToken})
+	authB1, _ := json.Marshal(ws.Message{Type: ws.MsgTypeAuth, DocID: "doc-presence-1", Payload: authP1})
+	if err := c1.Write(ctx, websocket.MessageText, authB1); err != nil {
+		t.Fatalf("Client 1 auth write failed: %v", err)
+	}
 
-	// Connect Client 2
-	c2, _, err := websocket.Dial(ctx, wsURL2, nil)
+	// Connect Client 2 and authenticate
+	c2, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("Client 2 dial failed: %v", err)
 	}
 	defer c2.Close(websocket.StatusGoingAway, "")
+	authP2, _ := json.Marshal(ws.AuthPayload{Token: tokens2.AccessToken})
+	authB2, _ := json.Marshal(ws.Message{Type: ws.MsgTypeAuth, DocID: "doc-presence-1", Payload: authP2})
+	if err := c2.Write(ctx, websocket.MessageText, authB2); err != nil {
+		t.Fatalf("Client 2 auth write failed: %v", err)
+	}
 
 	// Read presence on Client 2 for Client 1's connection
 	pMsg, err := readNextMsgOfType(ctx, c2, ws.MsgTypePresence)

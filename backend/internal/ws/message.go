@@ -8,6 +8,7 @@ type MessageType string
 
 const (
 	MsgTypeOp           MessageType = "op"
+	MsgTypeAck          MessageType = "ack"
 	MsgTypeCursor       MessageType = "cursor"
 	MsgTypePresence     MessageType = "presence"
 	MsgTypeSync         MessageType = "sync"
@@ -54,4 +55,17 @@ type SyncCompletePayload struct {
 // payload sent when authenticating post-handshake over WebSocket.
 type AuthPayload struct {
 	Token string `json:"token"`
+}
+
+// AckPayload confirms persistence of a client operation.
+type AckPayload struct {
+	OpID   string `json:"op_id"`
+	CharID string `json:"char_id,omitempty"`
+}
+
+// ErrorPayload reports an application error, optionally tied to a rejected op.
+type ErrorPayload struct {
+	Error string `json:"error"`
+	OpID  string `json:"op_id,omitempty"`
+	Code  string `json:"code,omitempty"`
 }

@@ -29,6 +29,7 @@ type Hub struct {
 	unregister   chan *Client
 	operation    chan hubMessage
 	loadFailed   chan *Session
+	sessionEmpty chan *Session
 	quit         chan struct{}
 	mu           sync.RWMutex
 	vService     version.Service
@@ -45,6 +46,7 @@ func NewHub(vService version.Service, pubSub *RedisPubSub, docService document.S
 		unregister:   make(chan *Client),
 		operation:    make(chan hubMessage),
 		loadFailed:   make(chan *Session, 16),
+		sessionEmpty: make(chan *Session, 16),
 		quit:         make(chan struct{}),
 		vService:     vService,
 		pubSub:       pubSub,
@@ -77,7 +79,7 @@ func (h *Hub) Run() {
 				_ = client.conn.Close(websocket.StatusInternalError, "failed to load document state")
 				continue
 			}
-			session.Join(client)
+			session.EnqueueJoin(client)
 
 		case session := <-h.loadFailed:
 			h.mu.Lock()
@@ -93,16 +95,20 @@ func (h *Hub) Run() {
 			slog.Warn("failed session evicted from hub", "docID", session.docID)
 
 		case client := <-h.unregister:
+			h.mu.RLock()
+			session, ok := h.sessions[client.docID]
+			h.mu.RUnlock()
+			if ok {
+				session.EnqueueLeave(client)
+			}
+
+		case session := <-h.sessionEmpty:
 			h.mu.Lock()
-			if session, ok := h.sessions[client.docID]; ok {
-				session.Leave(client)
-				// Clean up empty sessions and terminate Redis subscription to free memory
-				if session.IsEmpty() {
-					session.Close()
-					delete(h.sessions, client.docID)
-					close(session.opsChan)
-					slog.Info("session closed (no active clients)", "docID", client.docID)
-				}
+			if current, ok := h.sessions[session.docID]; ok && current == session && session.IsEmpty() {
+				session.Close()
+				close(session.opsChan)
+				delete(h.sessions, session.docID)
+				slog.Info("session closed (no active clients)", "docID", session.docID)
 			}
 			h.mu.Unlock()
 
@@ -160,6 +166,16 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 		clientUserID := hm.client.UserID()
 		if clientRole != document.RoleEditor && clientRole != document.RoleOwner {
 			slog.Warn("discarding operation from read-only client", "userID", clientUserID, "docID", session.docID, "role", clientRole)
+			errPayload, _ := json.Marshal(ws.ErrorPayload{
+				Error: "insufficient permissions to edit document",
+				OpID:  op.ID,
+				Code:  "FORBIDDEN",
+			})
+			session.SendToClient(hm.client, ws.Message{
+				Type:    ws.MsgTypeError,
+				DocID:   session.docID,
+				Payload: errPayload,
+			})
 			return
 		}
 
@@ -168,8 +184,17 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 		op.DocID = session.docID
 
 		if err := session.ApplyOp(hm.ctx, op, hm.client); err != nil {
-			slog.Error("failed to apply CRDT operation, disconnecting client", "error", err, "docID", session.docID)
-			_ = hm.client.conn.Close(websocket.StatusPolicyViolation, "crdt synchronization desync")
+			slog.Error("failed to apply CRDT operation", "error", err, "docID", session.docID, "opID", op.ID)
+			errPayload, _ := json.Marshal(ws.ErrorPayload{
+				Error: err.Error(),
+				OpID:  op.ID,
+				Code:  "APPLY_FAILED",
+			})
+			session.SendToClient(hm.client, ws.Message{
+				Type:    ws.MsgTypeError,
+				DocID:   session.docID,
+				Payload: errPayload,
+			})
 		}
 
 	case ws.MsgTypeCursor:
@@ -224,6 +249,7 @@ func (h *Hub) GetOrCreateSession(docID string) *Session {
 	session, ok := h.sessions[docID]
 	if !ok {
 		session = NewSession(docID, h.vService, h.pubSub)
+		session.docService = h.docService
 		h.sessions[docID] = session
 		slog.Info("session created", "docID", docID)
 
