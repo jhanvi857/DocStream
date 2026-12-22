@@ -20,6 +20,56 @@ export interface Op {
 
 const MAX_PENDING_OPS = 10000;
 const MAX_PENDING_DELETES = 10000;
+const V2_PREFIX = "v2:";
+
+function parseV2ID(id: string): { siteID: string; counter: number } | null {
+  if (!id.startsWith(V2_PREFIX)) return null;
+  const rest = id.slice(V2_PREFIX.length);
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon <= 0) return null;
+  const counterStr = rest.slice(lastColon + 1);
+  if (!/^\d+$/.test(counterStr)) return null;
+  return {
+    siteID: rest.slice(0, lastColon),
+    counter: Number(counterStr),
+  };
+}
+
+export function compareCharID(a: string, b: string): number {
+  if (a === b) return 0;
+  const pa = parseV2ID(a);
+  const pb = parseV2ID(b);
+  if (pa && pb) {
+    if (pa.counter !== pb.counter) return pa.counter > pb.counter ? 1 : -1;
+    if (pa.siteID !== pb.siteID) return pa.siteID > pb.siteID ? 1 : -1;
+    return 0;
+  }
+  if (pa && !pb) return 1;
+  if (!pa && pb) return -1;
+  return a > b ? 1 : -1;
+}
+
+export function parseCharCounter(id: string): number {
+  const v2 = parseV2ID(id);
+  if (v2) return v2.counter;
+  const lastColon = id.lastIndexOf(":");
+  if (lastColon <= 0) return 0;
+  const counterStr = id.slice(lastColon + 1);
+  return /^\d+$/.test(counterStr) ? Number(counterStr) : 0;
+}
+
+export function maxCounterFromChars(chars: CRDTChar[]): number {
+  let max = 0;
+  for (const c of chars) {
+    const n = parseCharCounter(c.id);
+    if (n > max) max = n;
+  }
+  return max;
+}
+
+export function makeCharID(siteID: string, counter: number): string {
+  return `${V2_PREFIX}${siteID}:${counter}`;
+}
 
 export class CRDTDoc {
   docID: string;
@@ -101,8 +151,8 @@ export class CRDTDoc {
       const isDescendant = skipped[curr.after_id];
 
       if (isSibling || isDescendant) {
-        // Tie-break: sort by ID lexicographically (descending order)
-        if (isDescendant || curr.id > op.char_id) {
+        // Tie-break: v2 uses (counter, siteID) descending; legacy uses lexicographical descending
+        if (isDescendant || compareCharID(curr.id, op.char_id) > 0) {
           skipped[curr.id] = true;
           scanIdx++;
         } else {
@@ -285,7 +335,8 @@ export function diffAndGenerateOps(
   oldText: string,
   newText: string,
   userID: string,
-  nextClock: () => number
+  nextClock: () => number,
+  siteID: string = userID
 ): Op[] {
   const normalizedOld = oldText.includes("&nbsp;") ? oldText.replace(/&nbsp;/gi, "\u00A0") : oldText;
   const normalizedNew = newText.includes("&nbsp;") ? newText.replace(/&nbsp;/gi, "\u00A0") : newText;
@@ -335,7 +386,7 @@ export function diffAndGenerateOps(
     if (insertedTokens.length > 0) {
       let afterID = prefixLen > 0 && activeChars[prefixLen - 1] ? activeChars[prefixLen - 1].id : "";
       for (const tok of insertedTokens) {
-        const charID = `${userID}:${nextClock()}`;
+        const charID = makeCharID(siteID, nextClock());
         ops.push({
           id: generateUUID(),
           doc_id: oldDoc.docID,
@@ -354,15 +405,17 @@ export function diffAndGenerateOps(
     return ops;
   }
 
-  const oldLen = normalizedOld.length;
-  const newLen = normalizedNew.length;
+  const oldRunes = Array.from(normalizedOld);
+  const newRunes = Array.from(normalizedNew);
+  const oldLen = oldRunes.length;
+  const newLen = newRunes.length;
 
-  // Find common prefix length using string character code comparisons
+  // Find common prefix length using Unicode code point comparisons
   let prefixLen = 0;
   while (
     prefixLen < oldLen &&
     prefixLen < newLen &&
-    normalizedOld.charCodeAt(prefixLen) === normalizedNew.charCodeAt(prefixLen)
+    oldRunes[prefixLen] === newRunes[prefixLen]
   ) {
     prefixLen++;
   }
@@ -372,13 +425,13 @@ export function diffAndGenerateOps(
   while (
     suffixLen < oldLen - prefixLen &&
     suffixLen < newLen - prefixLen &&
-    normalizedOld.charCodeAt(oldLen - 1 - suffixLen) === normalizedNew.charCodeAt(newLen - 1 - suffixLen)
+    oldRunes[oldLen - 1 - suffixLen] === newRunes[newLen - 1 - suffixLen]
   ) {
     suffixLen++;
   }
 
   const deletedCount = oldLen - prefixLen - suffixLen;
-  const insertedString = normalizedNew.substring(prefixLen, newLen - suffixLen);
+  const insertedRunes = newRunes.slice(prefixLen, newLen - suffixLen);
 
   const ops: Op[] = [];
   const activeChars = oldDoc.getActiveChars();
@@ -403,17 +456,16 @@ export function diffAndGenerateOps(
   }
 
   // 2. Insert Operations
-  if (insertedString.length > 0) {
+  if (insertedRunes.length > 0) {
     let afterID = "";
     if (prefixLen > 0 && activeChars[prefixLen - 1]) {
       afterID = activeChars[prefixLen - 1].id;
     }
 
-    const insertedRunes = Array.from(insertedString);
     const nowIso = new Date().toISOString();
     for (let i = 0; i < insertedRunes.length; i++) {
       const r = insertedRunes[i];
-      const charID = `${userID}:${nextClock()}`;
+      const charID = makeCharID(siteID, nextClock());
       ops.push({
         id: generateUUID(),
         doc_id: oldDoc.docID,

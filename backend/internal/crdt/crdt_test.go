@@ -350,3 +350,62 @@ func TestCRDTDoc_PendingBufferBounded(t *testing.T) {
 		t.Fatal("expected error when pendingDeletes buffer is full, got nil")
 	}
 }
+
+func TestCRDTDoc_V2DigitBoundary(t *testing.T) {
+	doc := NewCRDTDoc()
+	_ = doc.Apply(Op{CharID: "v2:u:8", Char: "a", AfterID: "", OpType: "insert"})
+	_ = doc.Apply(Op{CharID: "v2:u:9", Char: "b", AfterID: "v2:u:8", OpType: "insert"})
+	// Counter 10 > 9 numerically, so 'X' must appear before 'b' -> "aXb"
+	_ = doc.Apply(Op{CharID: "v2:u:10", Char: "X", AfterID: "v2:u:8", OpType: "insert"})
+
+	if got := doc.ToText(); got != "aXb" {
+		t.Fatalf("digit boundary failed: got %q, want %q", got, "aXb")
+	}
+}
+
+func TestCRDTDoc_V2TwoUsersAndLegacyOrdering(t *testing.T) {
+	// Two users across digit boundary: v2:u2:10 > v2:u1:9 regardless of arrival order
+	opRoot := Op{CharID: "v2:u1:1", Char: "a", AfterID: "", OpType: "insert"}
+	opU1 := Op{CharID: "v2:u1:9", Char: "b", AfterID: "v2:u1:1", OpType: "insert"}
+	opU2 := Op{CharID: "v2:u2:10", Char: "X", AfterID: "v2:u1:1", OpType: "insert"}
+
+	d1 := NewCRDTDoc()
+	_ = d1.Apply(opRoot)
+	_ = d1.Apply(opU1)
+	_ = d1.Apply(opU2)
+
+	d2 := NewCRDTDoc()
+	_ = d2.Apply(opRoot)
+	_ = d2.Apply(opU2)
+	_ = d2.Apply(opU1)
+
+	if d1.ToText() != "aXb" || d2.ToText() != "aXb" {
+		t.Fatalf("two-user v2 ordering failed: d1=%q d2=%q want %q", d1.ToText(), d2.ToText(), "aXb")
+	}
+
+	// Legacy vs v2: v2 always ranks above legacy; legacy vs legacy keeps string order
+	d3 := NewCRDTDoc()
+	_ = d3.Apply(Op{CharID: "u:9", Char: "o", AfterID: "", OpType: "insert"})
+	_ = d3.Apply(Op{CharID: "u:10", Char: "L", AfterID: "u:9", OpType: "insert"})
+	_ = d3.Apply(Op{CharID: "v2:u:1", Char: "N", AfterID: "u:9", OpType: "insert"})
+	if got := d3.ToText(); got != "oNL" {
+		t.Fatalf("v2 vs legacy failed: got %q, want %q", got, "oNL")
+	}
+}
+
+func TestCRDTDoc_TwoTabsSameUserDistinctSiteIDs(t *testing.T) {
+	d1 := NewCRDTDoc()
+	d2 := NewCRDTDoc()
+	op1 := Op{CharID: "v2:tab1:1", UserID: "u1", Char: "A", AfterID: "", OpType: "insert"}
+	op2 := Op{CharID: "v2:tab2:1", UserID: "u1", Char: "B", AfterID: "", OpType: "insert"}
+
+	_ = d1.Apply(op1)
+	_ = d1.Apply(op2)
+	_ = d2.Apply(op2)
+	_ = d2.Apply(op1)
+
+	// Counter equal (1 == 1), siteID "tab2" > "tab1" -> "BA"
+	if d1.ToText() != "BA" || d2.ToText() != "BA" {
+		t.Fatalf("two tabs same user diverged: d1=%q d2=%q want %q", d1.ToText(), d2.ToText(), "BA")
+	}
+}

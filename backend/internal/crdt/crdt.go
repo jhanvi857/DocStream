@@ -3,9 +3,64 @@ package crdt
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const v2Prefix = "v2:"
+
+func parseV2ID(id string) (siteID string, counter uint64, ok bool) {
+	if !strings.HasPrefix(id, v2Prefix) {
+		return "", 0, false
+	}
+	rest := id[len(v2Prefix):]
+	lastColon := strings.LastIndex(rest, ":")
+	if lastColon <= 0 {
+		return "", 0, false
+	}
+	c, err := strconv.ParseUint(rest[lastColon+1:], 10, 64)
+	if err != nil {
+		return "", 0, false
+	}
+	return rest[:lastColon], c, true
+}
+
+// compareCharID compares two character IDs.
+// v2:<siteID>:<counter> IDs are compared by (counter, siteID) numerically;
+// legacy IDs use lexicographical string order; v2 IDs always rank above legacy IDs.
+func compareCharID(a, b string) int {
+	if a == b {
+		return 0
+	}
+	aSite, aCounter, aV2 := parseV2ID(a)
+	bSite, bCounter, bV2 := parseV2ID(b)
+	if aV2 && bV2 {
+		if aCounter != bCounter {
+			if aCounter > bCounter {
+				return 1
+			}
+			return -1
+		}
+		if aSite != bSite {
+			if aSite > bSite {
+				return 1
+			}
+			return -1
+		}
+		return 0
+	}
+	if aV2 != bV2 {
+		if aV2 {
+			return 1
+		}
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return -1
+}
 
 // represent a single character node in the sequence CRDT.
 type CRDTChar struct {
@@ -116,7 +171,7 @@ func (d *CRDTDoc) insertSingle(op Op) bool {
 	}
 
 	// 2. Resolve concurrent inserts (RGA scan forward)
-	// We advance past any elements that were concurrent - inserted after the same parent or its descendants whose ID is lexicographically greater than our new ID.
+	// We advance past any elements that were concurrent - inserted after the same parent or its descendants whose ID ranks higher than our new ID.
 	skipped := make(map[string]bool)
 	scanIdx := insertIdx + 1
 
@@ -126,7 +181,7 @@ func (d *CRDTDoc) insertSingle(op Op) bool {
 		isDescendant := skipped[curr.AfterID]
 
 		if isSibling || isDescendant {
-			if isDescendant || curr.ID > op.CharID {
+			if isDescendant || compareCharID(curr.ID, op.CharID) > 0 {
 				skipped[curr.ID] = true
 				scanIdx++
 			} else {

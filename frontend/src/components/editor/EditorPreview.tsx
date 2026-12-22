@@ -12,7 +12,7 @@ import {
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { DocumentItem } from "../dashboard/DocGrid";
 import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, deleteDocumentImage, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
-import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock } from "@/lib/crdt";
+import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock, generateUUID, maxCounterFromChars, parseCharCounter } from "@/lib/crdt";
 import { DOC_TEMPLATES } from "@/lib/templates";
 import { exportDocumentAsMarkdown, exportDocumentAsPDF } from "@/lib/exportDoc";
 import CommandPalette from "../dashboard/CommandPalette";
@@ -65,6 +65,8 @@ export default function EditorPreview({
   const crdtRef = useRef<CRDTDoc>(new CRDTDoc(doc.id));
   const clockRef = useRef(0);
   const userIDRef = useRef("");
+  const siteIDRef = useRef<string>(generateUUID().slice(0, 8));
+  const localOpIDsRef = useRef<Set<string>>(new Set());
   const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map());
   const signingInFlightRef = useRef<Map<string, Promise<string | null>>>(new Map());
 
@@ -635,7 +637,7 @@ export default function EditorPreview({
             // Full document loading
             const chars: CRDTChar[] = msg.payload || [];
             crdtRef.current = new CRDTDoc(doc.id, chars);
-            clockRef.current = chars.length;
+            clockRef.current = Math.max(clockRef.current, maxCounterFromChars(chars));
 
             const content = crdtRef.current.toText();
             if (editorRef.current) {
@@ -672,9 +674,10 @@ export default function EditorPreview({
           }
 
           case "op": {
-            // Apply incremental operational change from sibling connection
+            // Apply incremental operational change from sibling connection (including other tabs of same user)
             const op: Op = msg.payload;
-            if (op.user_id === userIDRef.current) return; // Skip own operations (optimistic ui applied it)
+            if (localOpIDsRef.current.delete(op.id)) return; // Skip this tab's own optimistic op
+            clockRef.current = Math.max(clockRef.current, parseCharCounter(op.char_id));
 
             const senderName = collaborators.find(c => c.userID === op.user_id)?.userName || op.user_id;
 
@@ -1257,11 +1260,13 @@ export default function EditorPreview({
       () => {
         clockRef.current++;
         return clockRef.current;
-      }
+      },
+      siteIDRef.current
     );
 
     // Apply locally and transmit over WS if connected
     ops.forEach(op => {
+      localOpIDsRef.current.add(op.id);
       crdtRef.current.apply(op);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({
