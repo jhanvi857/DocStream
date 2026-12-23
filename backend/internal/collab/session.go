@@ -954,7 +954,7 @@ func extractWords(text string) []string {
 
 // IsEmpty returns true if there are no active or pending-join clients in the session.
 func (s *Session) IsEmpty() bool {
-	return s.clientCount.Load() == 0 && s.pendingJoins.Load() == 0
+	return s.pendingJoins.Load() == 0 && s.clientCount.Load() == 0
 }
 
 // HasLoadError returns true if the session failed to load initial document state.
