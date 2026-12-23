@@ -69,20 +69,35 @@ export default function EditorPreview({
   const localOpIDsRef = useRef<Set<string>>(new Set());
   const outboxRef = useRef<Op[]>([]);
   const outboxRetryTimerRef = useRef<number | null>(null);
+  const outboxRetryAttemptRef = useRef(0);
 
-  const persistOutbox = useCallback((ops: Op[]) => {
-    outboxRef.current = ops;
+  const getOutboxPrefix = useCallback(() => {
+    const actor = getUserID() || "guest";
+    return `docstream_outbox:${actor}:${doc.id}:`;
+  }, [doc.id]);
+
+  const addOpsToOutbox = useCallback((ops: Op[]) => {
+    if (ops.length === 0) return;
+    outboxRef.current = [...outboxRef.current, ...ops];
+    const prefix = getOutboxPrefix();
     try {
-      const storageKey = `docstream_outbox_${doc.id}`;
-      if (ops.length === 0) {
-        localStorage.removeItem(storageKey);
-      } else {
-        localStorage.setItem(storageKey, JSON.stringify(ops));
+      for (const op of ops) {
+        localStorage.setItem(`${prefix}${op.id}`, JSON.stringify(op));
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [doc.id]);
+  }, [getOutboxPrefix]);
+
+  const removeOpFromOutbox = useCallback((opID: string) => {
+    outboxRef.current = outboxRef.current.filter((o) => o.id !== opID);
+    const prefix = getOutboxPrefix();
+    try {
+      localStorage.removeItem(`${prefix}${opID}`);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [getOutboxPrefix]);
   const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map());
   const signingInFlightRef = useRef<Map<string, Promise<string | null>>>(new Map());
 
@@ -611,19 +626,30 @@ export default function EditorPreview({
 
     if (!doc.id) return;
 
-    // Load persisted per-document outbox so pending edits survive navigation/reload
+    // Load persisted per-user, per-document outbox ops so pending edits survive navigation/reload without cross-tab or cross-user overwrite
     try {
-      const savedOutbox = localStorage.getItem(`docstream_outbox_${doc.id}`);
-      if (savedOutbox) {
-        const parsed = JSON.parse(savedOutbox) as Op[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          outboxRef.current = parsed;
-          for (const pendingOp of parsed) {
-            localOpIDsRef.current.add(pendingOp.id);
-            clockRef.current = Math.max(clockRef.current, parseCharCounter(pendingOp.char_id));
+      const prefix = getOutboxPrefix();
+      const loadedOps: Op[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw) as Op;
+            if (parsed && parsed.id) {
+              loadedOps.push(parsed);
+            }
           }
-          setSaveStatus("saving");
         }
+      }
+      loadedOps.sort((a, b) => parseCharCounter(a.char_id) - parseCharCounter(b.char_id));
+      if (loadedOps.length > 0) {
+        outboxRef.current = loadedOps;
+        for (const pendingOp of loadedOps) {
+          localOpIDsRef.current.add(pendingOp.id);
+          clockRef.current = Math.max(clockRef.current, parseCharCounter(pendingOp.char_id));
+        }
+        setSaveStatus("saving");
       }
     } catch {
       outboxRef.current = [];
@@ -654,6 +680,7 @@ export default function EditorPreview({
       ws.onopen = () => {
         if (wsRef.current !== ws || unmounted) return;
         reconnectAttempt = 0;
+        outboxRetryAttemptRef.current = 0;
         setWsConnected(true);
         if (latestToken) {
           ws.send(JSON.stringify({
@@ -730,7 +757,8 @@ export default function EditorPreview({
             case "ack": {
               const ackOpID = msg.payload?.op_id;
               if (ackOpID) {
-                persistOutbox(outboxRef.current.filter((o) => o.id !== ackOpID));
+                outboxRetryAttemptRef.current = 0;
+                removeOpFromOutbox(ackOpID);
                 if (outboxRef.current.length === 0) {
                   setSaveStatus("saved");
                 }
@@ -855,27 +883,29 @@ export default function EditorPreview({
             console.error("WS Application error:", msg.payload);
             if (errOpID && (errCode === "FORBIDDEN" || errCode === "INVALID")) {
               // Permanent rejection: drop from outbox so it doesn't retry forever
-              persistOutbox(outboxRef.current.filter((o) => o.id !== errOpID));
+              removeOpFromOutbox(errOpID);
               if (outboxRef.current.length === 0) {
                 setSaveStatus("saved");
               }
             } else if (errOpID) {
-              // Transient failure (e.g. APPLY_FAILED): keep in outbox and retry
+              // Transient failure (e.g. APPLY_FAILED): keep in outbox and schedule whole-outbox retry with backoff
               setSaveStatus("saving");
-              if (outboxRetryTimerRef.current !== null) {
-                window.clearTimeout(outboxRetryTimerRef.current);
+              if (outboxRetryTimerRef.current === null && outboxRef.current.length > 0) {
+                const delay = Math.min(2000 * Math.pow(2, outboxRetryAttemptRef.current), 15000);
+                outboxRetryAttemptRef.current++;
+                outboxRetryTimerRef.current = window.setTimeout(() => {
+                  outboxRetryTimerRef.current = null;
+                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                    outboxRef.current.forEach((pendingOp) => {
+                      wsRef.current?.send(JSON.stringify({
+                        type: "op",
+                        doc_id: doc.id,
+                        payload: pendingOp
+                      }));
+                    });
+                  }
+                }, delay);
               }
-              outboxRetryTimerRef.current = window.setTimeout(() => {
-                outboxRetryTimerRef.current = null;
-                const retryOp = outboxRef.current.find((o) => o.id === errOpID);
-                if (retryOp && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({
-                    type: "op",
-                    doc_id: doc.id,
-                    payload: retryOp
-                  }));
-                }
-              }, 2000);
             }
             break;
           }
@@ -1372,10 +1402,8 @@ export default function EditorPreview({
       siteIDRef.current
     );
 
-    // Apply locally, persist to outbox, and transmit over WS if connected
-    if (ops.length > 0) {
-      persistOutbox([...outboxRef.current, ...ops]);
-    }
+    // Apply locally, persist per-op to outbox, and transmit over WS if connected
+    addOpsToOutbox(ops);
     ops.forEach(op => {
       localOpIDsRef.current.add(op.id);
       crdtRef.current.apply(op);
