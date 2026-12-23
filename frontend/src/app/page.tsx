@@ -583,6 +583,7 @@ export default function Home() {
       {/* 3. EDITOR VIEW */}
       {activeView === "editor" && selectedDoc && (
         <EditorPreview
+          key={selectedDoc.id}
           document={selectedDoc}
           onBack={() => {
             if (getAccessToken()) {

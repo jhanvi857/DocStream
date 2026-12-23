@@ -68,6 +68,21 @@ export default function EditorPreview({
   const siteIDRef = useRef<string>(generateUUID().slice(0, 8));
   const localOpIDsRef = useRef<Set<string>>(new Set());
   const outboxRef = useRef<Op[]>([]);
+  const outboxRetryTimerRef = useRef<number | null>(null);
+
+  const persistOutbox = useCallback((ops: Op[]) => {
+    outboxRef.current = ops;
+    try {
+      const storageKey = `docstream_outbox_${doc.id}`;
+      if (ops.length === 0) {
+        localStorage.removeItem(storageKey);
+      } else {
+        localStorage.setItem(storageKey, JSON.stringify(ops));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [doc.id]);
   const signedUrlCacheRef = useRef<Map<string, { url: string; expiresAt: number }>>(new Map());
   const signingInFlightRef = useRef<Map<string, Promise<string | null>>>(new Map());
 
@@ -596,6 +611,24 @@ export default function EditorPreview({
 
     if (!doc.id) return;
 
+    // Load persisted per-document outbox so pending edits survive navigation/reload
+    try {
+      const savedOutbox = localStorage.getItem(`docstream_outbox_${doc.id}`);
+      if (savedOutbox) {
+        const parsed = JSON.parse(savedOutbox) as Op[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          outboxRef.current = parsed;
+          for (const pendingOp of parsed) {
+            localOpIDsRef.current.add(pendingOp.id);
+            clockRef.current = Math.max(clockRef.current, parseCharCounter(pendingOp.char_id));
+          }
+          setSaveStatus("saving");
+        }
+      }
+    } catch {
+      outboxRef.current = [];
+    }
+
     // Load persistent comments from localStorage
     const savedComments = localStorage.getItem(`docstream_comments_${doc.id}`);
     if (savedComments) {
@@ -697,7 +730,7 @@ export default function EditorPreview({
             case "ack": {
               const ackOpID = msg.payload?.op_id;
               if (ackOpID) {
-                outboxRef.current = outboxRef.current.filter((o) => o.id !== ackOpID);
+                persistOutbox(outboxRef.current.filter((o) => o.id !== ackOpID));
                 if (outboxRef.current.length === 0) {
                   setSaveStatus("saved");
                 }
@@ -818,12 +851,31 @@ export default function EditorPreview({
 
           case "error": {
             const errOpID = msg.payload?.op_id;
-            if (errOpID) {
-              outboxRef.current = outboxRef.current.filter((o) => o.id !== errOpID);
-            }
+            const errCode = msg.payload?.code;
             console.error("WS Application error:", msg.payload);
-            if (outboxRef.current.length === 0) {
-              setSaveStatus("saved");
+            if (errOpID && (errCode === "FORBIDDEN" || errCode === "INVALID")) {
+              // Permanent rejection: drop from outbox so it doesn't retry forever
+              persistOutbox(outboxRef.current.filter((o) => o.id !== errOpID));
+              if (outboxRef.current.length === 0) {
+                setSaveStatus("saved");
+              }
+            } else if (errOpID) {
+              // Transient failure (e.g. APPLY_FAILED): keep in outbox and retry
+              setSaveStatus("saving");
+              if (outboxRetryTimerRef.current !== null) {
+                window.clearTimeout(outboxRetryTimerRef.current);
+              }
+              outboxRetryTimerRef.current = window.setTimeout(() => {
+                outboxRetryTimerRef.current = null;
+                const retryOp = outboxRef.current.find((o) => o.id === errOpID);
+                if (retryOp && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(JSON.stringify({
+                    type: "op",
+                    doc_id: doc.id,
+                    payload: retryOp
+                  }));
+                }
+              }, 2000);
             }
             break;
           }
@@ -870,6 +922,10 @@ export default function EditorPreview({
       window.removeEventListener("beforeunload", handleBeforeUnload);
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
+      }
+      if (outboxRetryTimerRef.current !== null) {
+        window.clearTimeout(outboxRetryTimerRef.current);
+        outboxRetryTimerRef.current = null;
       }
       if (wsRef.current) {
         wsRef.current.close();
@@ -1316,10 +1372,12 @@ export default function EditorPreview({
       siteIDRef.current
     );
 
-    // Apply locally, queue in outbox, and transmit over WS if connected
+    // Apply locally, persist to outbox, and transmit over WS if connected
+    if (ops.length > 0) {
+      persistOutbox([...outboxRef.current, ...ops]);
+    }
     ops.forEach(op => {
       localOpIDsRef.current.add(op.id);
-      outboxRef.current.push(op);
       crdtRef.current.apply(op);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({

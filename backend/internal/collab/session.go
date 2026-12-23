@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docstream/internal/crdt"
@@ -45,12 +46,16 @@ type Session struct {
 	snapshotVersion int
 	loadedChan      chan struct{}
 	loadErr         error
+	loadFailed      atomic.Bool
 	pubSub          *RedisPubSub
+	subMu           sync.Mutex
 	cancelSub       context.CancelFunc
 	opsChan         chan hubMessage
 	lifecycleMu     sync.Mutex
 	lifecycleQueue  []lifecycleEvent
 	lifecycleNotify chan struct{}
+	clientCount     atomic.Int64
+	pendingJoins    atomic.Int64
 
 	// Presence + Cursor tracking (in-memory only)
 	cursors map[string]int // client.id -> cursor index
@@ -80,6 +85,7 @@ func NewSession(docID string, vService version.Service, pubSub *RedisPubSub) *Se
 
 // EnqueueJoin queues a client join on the session's dedicated lifecycle queue without blocking Hub.Run.
 func (s *Session) EnqueueJoin(client *Client) {
+	s.pendingJoins.Add(1)
 	s.enqueueLifecycle(lifecycleEvent{kind: lifecycleJoin, client: client})
 }
 
@@ -130,10 +136,7 @@ func (s *Session) drainLifecycle(h *Hub) {
 func (s *Session) StartWorker(h *Hub) {
 	go func() {
 		<-s.loadedChan
-		s.mu.RLock()
-		failed := s.loadErr != nil
-		s.mu.RUnlock()
-		if failed {
+		if s.loadFailed.Load() {
 			return
 		}
 		for {
@@ -154,12 +157,12 @@ func (s *Session) StartWorker(h *Hub) {
 
 // subscribe to the Redis pub/sub channel for this document.
 func (s *Session) StartSubscriber(ctx context.Context, rps *RedisPubSub) {
-	s.mu.Lock()
+	s.subMu.Lock()
 	s.pubSub = rps
 	// Store cancel function to tear down subscription later
 	subCtx, cancel := context.WithCancel(ctx)
 	s.cancelSub = cancel
-	s.mu.Unlock()
+	s.subMu.Unlock()
 
 	channel := fmt.Sprintf("doc:%s", s.docID)
 	pubsub := rps.client.Subscribe(subCtx, channel)
@@ -286,6 +289,7 @@ func (s *Session) LoadState(ctx context.Context) error {
 	content, ops, versionNum, err := s.vService.LoadDocumentState(ctx, s.docID)
 	if err != nil {
 		s.loadErr = err
+		s.loadFailed.Store(true)
 		return err
 	}
 
@@ -293,6 +297,7 @@ func (s *Session) LoadState(ctx context.Context) error {
 	doc, err := crdt.FromJSON(content)
 	if err != nil {
 		s.loadErr = err
+		s.loadFailed.Store(true)
 		return err
 	}
 	s.crdtDoc = doc
@@ -328,7 +333,11 @@ func (s *Session) LoadState(ctx context.Context) error {
 // register a client to the session and broadcast a join presence event (if auth is confirmed).
 func (s *Session) Join(client *Client) {
 	s.mu.Lock()
-	s.clients[client] = true
+	if !s.clients[client] {
+		s.clients[client] = true
+		s.clientCount.Add(1)
+	}
+	s.pendingJoins.Add(-1)
 	s.cursors[client.id] = 0 // Initialize cursor position
 	slog.Info("client joined session", "userID", client.userID, "docID", s.docID, "isPendingAuth", client.isPendingAuth)
 
@@ -473,6 +482,7 @@ func (s *Session) Leave(client *Client) {
 	if _, ok := s.clients[client]; ok {
 		delete(s.clients, client)
 		delete(s.cursors, client.id)
+		s.clientCount.Add(-1)
 		close(client.send)
 		slog.Info("client left session", "userID", userID, "docID", s.docID)
 	}
@@ -942,39 +952,56 @@ func extractWords(text string) []string {
 	return words
 }
 
-// IsEmpty returns true if there are no clients currently in the session.
+// IsEmpty returns true if there are no active or pending-join clients in the session.
 func (s *Session) IsEmpty() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.clients) == 0
+	return s.clientCount.Load() == 0 && s.pendingJoins.Load() == 0
 }
 
 // HasLoadError returns true if the session failed to load initial document state.
 func (s *Session) HasLoadError() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.loadErr != nil
+	return s.loadFailed.Load()
 }
 
-// DrainClients removes and closes all client send channels under lock, returning the clients
-// so callers can close their underlying WebSocket connections outside s.mu.
+// DrainClients removes and closes all active and queued-join client send channels, returning
+// the clients so callers can close their underlying WebSocket connections outside s.mu.
 func (s *Session) DrainClients() []*Client {
+	seen := make(map[*Client]bool)
+	var clients []*Client
+
+	s.lifecycleMu.Lock()
+	queued := s.lifecycleQueue
+	s.lifecycleQueue = nil
+	s.lifecycleMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	clients := make([]*Client, 0, len(s.clients))
+	for _, ev := range queued {
+		if ev.kind == lifecycleJoin {
+			s.pendingJoins.Add(-1)
+			if !s.clients[ev.client] && !seen[ev.client] {
+				seen[ev.client] = true
+				close(ev.client.send)
+				clients = append(clients, ev.client)
+			}
+		}
+	}
 	for c := range s.clients {
 		delete(s.clients, c)
 		delete(s.cursors, c.id)
-		close(c.send)
-		clients = append(clients, c)
+		s.clientCount.Add(-1)
+		if !seen[c] {
+			seen[c] = true
+			close(c.send)
+			clients = append(clients, c)
+		}
 	}
+	s.mu.Unlock()
 	return clients
 }
 
-// Close safely cancels the Redis subscriber context if active.
+// Close safely cancels the Redis subscriber context if active without blocking on s.mu.
 func (s *Session) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
 	if s.cancelSub != nil {
 		s.cancelSub()
 		s.cancelSub = nil

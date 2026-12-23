@@ -385,7 +385,6 @@ func (h *Handler) SweepOrphanedImages(ctx context.Context, gracePeriod time.Dura
 			  AND NOT EXISTS (
 				  SELECT 1 FROM ops_log o
 				  WHERE o.doc_id = di.doc_id
-				    AND o.created_at >= $1
 				    AND POSITION(di.id::text IN o.char) > 0
 			  )
 			LIMIT 100
