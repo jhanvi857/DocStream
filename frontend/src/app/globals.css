@@ -15,17 +15,17 @@
   --color-muted: var(--muted);
   --color-border: var(--border);
   --color-terracotta: var(--terracotta);
-  --color-terracotta-hover: #7A0226;
+  --color-terracotta-hover: #2563EB;
   --color-sage: var(--sage);
   --color-sage-text: var(--sage-text);
   --color-amber: var(--amber);
   --color-danger: var(--danger);
 
-  /* Legacy aliases for untouched routes (login/signup/dashboard) */
-  --color-crimson: #8A493F;
-  --color-crimson-hover: #743B32;
-  --color-crimson-light: #F3EAE7;
-  --color-crimson-glow: rgba(138, 73, 63, 0.12);
+  /* Unified accent aliases for dashboard, auth & modals */
+  --color-crimson: #2F7CF6;
+  --color-crimson-hover: #2563EB;
+  --color-crimson-light: #EAF2FF;
+  --color-crimson-glow: rgba(47, 124, 246, 0.14);
 
   --animate-float-slow: float-slow 7s ease-in-out infinite;
   --animate-float-medium: float-medium 5s ease-in-out infinite;
@@ -127,15 +127,15 @@
 :root {
   --paper: #FFFFFF;
   --canvas: #FFFFFF;
-  --linen: #FAFBFC;
-  --ink: #111827;
-  --muted: #6B7280;
-  --border: #E5E7EB;
-  --terracotta: #7A2E3A;
+  --linen: #F8FAFC;
+  --ink: #0F172A;
+  --muted: #64748B;
+  --border: #E2E8F0;
+  --terracotta: #2F7CF6;
   --sage: #78816D;
   --sage-text: #5A6450;
   --amber: #B7791F;
-  --danger: #B3372F;
+  --danger: #DC2626;
 
   /* Cursor palette */
   --cursor-sage: #78816D;
@@ -178,7 +178,7 @@ select:focus {
 
 /* Custom Selection Highlight */
 ::selection {
-  background-color: rgba(138, 73, 63, 0.18);
+  background-color: rgba(47, 124, 246, 0.16);
   color: var(--ink);
 }
 
@@ -456,10 +456,10 @@ select:focus {
 /* Craft-style Per-Document Themes (>= 4.5:1 contrast, 300ms transition) */
 [data-theme="paper"] {
   --doc-bg: #FFFFFF;
-  --doc-text: #252522;
-  --doc-muted: #6B6860;
-  --doc-accent: #8A493F;
-  --doc-border: #E2DED4;
+  --doc-text: #0F172A;
+  --doc-muted: #64748B;
+  --doc-accent: #2F7CF6;
+  --doc-border: #E2E8F0;
 }
 
 [data-theme="midnight"] {
