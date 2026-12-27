@@ -58,6 +58,7 @@ export default function EditorPreview({
   onToggleShared
 }: EditorPreviewProps) {
   const editorRef = useRef<HTMLDivElement>(null);
+  const imageToolbarRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -1231,6 +1232,40 @@ export default function EditorPreview({
     handleInput(true);
   };
 
+  useEffect(() => {
+    if (!selectedImage) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (imageToolbarRef.current?.contains(target)) return;
+      if (target.closest('figure[data-crdt-block="image"]')) return;
+      setSelectedImage(null);
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, [selectedImage]);
+
+  const exitBlockToParagraph = useCallback((blockEl: HTMLElement, removeIfEmpty = false) => {
+    if (!editorRef.current) return;
+    const p = document.createElement("p");
+    p.innerHTML = "<br>";
+    if (removeIfEmpty) {
+      blockEl.replaceWith(p);
+    } else {
+      blockEl.insertAdjacentElement("afterend", p);
+    }
+    editorRef.current.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.setStart(p, 0);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    handleInput();
+  }, []);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -1256,7 +1291,93 @@ export default function EditorPreview({
       setActiveSuggestion(null);
       setSlashMenu(null);
       setFloatingToolbar(null);
+      setSelectedImage(null);
       return;
+    }
+
+    if (selectedImage) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const figures = editorRef.current?.querySelectorAll('figure[data-crdt-block="image"]');
+        const fig = figures?.[selectedImage.index] as HTMLElement | undefined;
+        setSelectedImage(null);
+        if (fig) {
+          exitBlockToParagraph(fig);
+        }
+        return;
+      }
+      if (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete") {
+        setSelectedImage(null);
+      }
+    }
+
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0 && editorRef.current) {
+      const anchorNode = selection.anchorNode;
+      const anchorEl = anchorNode?.nodeType === Node.ELEMENT_NODE
+        ? (anchorNode as HTMLElement)
+        : anchorNode?.parentElement;
+
+      // 1. Checklist Enter handling: continue checklist on non-empty item, exit to <p> on empty item or Shift+Enter
+      const checklistEl = anchorEl?.closest(".crdt-checklist") as HTMLElement | null;
+      if (checklistEl && e.key === "Enter") {
+        e.preventDefault();
+        const spanEl = checklistEl.querySelector("span");
+        const itemText = (spanEl?.textContent || checklistEl.textContent || "").replace(/\u200B/g, "").trim();
+        if (e.shiftKey || itemText === "") {
+          exitBlockToParagraph(checklistEl, itemText === "");
+        } else {
+          const nextItem = document.createElement("div");
+          nextItem.className = "crdt-checklist";
+          nextItem.innerHTML = '<label><input type="checkbox" /> <span><br></span></label>';
+          checklistEl.insertAdjacentElement("afterend", nextItem);
+          const nextSpan = nextItem.querySelector("span");
+          if (nextSpan) {
+            const range = document.createRange();
+            range.setStart(nextSpan, 0);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          handleInput();
+        }
+        return;
+      }
+
+      // 2. Code block (<pre>) exit handling: Cmd/Ctrl/Shift+Enter, Enter on empty trailing line, or ArrowDown at end
+      const preEl = anchorEl?.closest("pre") as HTMLElement | null;
+      if (preEl) {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+          e.preventDefault();
+          exitBlockToParagraph(preEl);
+          return;
+        }
+        if (e.key === "Enter") {
+          const range = selection.getRangeAt(0);
+          const postRange = range.cloneRange();
+          postRange.selectNodeContents(preEl);
+          postRange.setStart(range.endContainer, range.endOffset);
+          const afterText = postRange.toString();
+          const preText = preEl.textContent || "";
+          if (afterText === "" && preText.endsWith("\n")) {
+            e.preventDefault();
+            preEl.textContent = preText.slice(0, -1);
+            exitBlockToParagraph(preEl);
+            return;
+          }
+        }
+        if (e.key === "ArrowDown" && !preEl.nextElementSibling) {
+          const range = selection.getRangeAt(0);
+          const postRange = range.cloneRange();
+          postRange.selectNodeContents(preEl);
+          postRange.setStart(range.endContainer, range.endOffset);
+          if (!postRange.toString().includes("\n")) {
+            e.preventDefault();
+            exitBlockToParagraph(preEl);
+            return;
+          }
+        }
+      }
     }
   };
 
@@ -1286,27 +1407,57 @@ export default function EditorPreview({
     if (!editorRef.current) return;
     editorRef.current.focus();
     const selection = window.getSelection();
+    let insertedLastNode: Node | null = null;
     if (selection && selection.rangeCount > 0 && editorRef.current.contains(selection.anchorNode)) {
       const range = selection.getRangeAt(0);
       range.deleteContents();
       const temp = document.createElement("div");
       temp.innerHTML = htmlBlock;
       const frag = document.createDocumentFragment();
-      let lastNode: Node | null = null;
       while (temp.firstChild) {
-        lastNode = temp.firstChild;
+        insertedLastNode = temp.firstChild;
         frag.appendChild(temp.firstChild);
       }
       range.insertNode(frag);
-      if (lastNode) {
+    } else {
+      const temp = document.createElement("div");
+      temp.innerHTML = htmlBlock;
+      while (temp.firstChild) {
+        insertedLastNode = temp.firstChild;
+        editorRef.current.appendChild(temp.firstChild);
+      }
+    }
+
+    if (insertedLastNode) {
+      const isNonEditableBlock =
+        insertedLastNode instanceof HTMLElement &&
+        (insertedLastNode.tagName === "FIGURE" ||
+          insertedLastNode.tagName === "HR" ||
+          insertedLastNode.tagName === "TABLE" ||
+          insertedLastNode.getAttribute("contenteditable") === "false");
+
+      if (isNonEditableBlock && insertedLastNode instanceof HTMLElement) {
+        const nextEl = insertedLastNode.nextElementSibling;
+        const targetParagraph =
+          nextEl && nextEl.tagName === "P" ? nextEl : document.createElement("p");
+        if (!nextEl || nextEl.tagName !== "P") {
+          targetParagraph.innerHTML = "<br>";
+          insertedLastNode.insertAdjacentElement("afterend", targetParagraph);
+        }
+        if (selection) {
+          const afterRange = document.createRange();
+          afterRange.setStart(targetParagraph, 0);
+          afterRange.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(afterRange);
+        }
+      } else if (selection) {
         const afterRange = document.createRange();
-        afterRange.setStartAfter(lastNode);
+        afterRange.setStartAfter(insertedLastNode);
         afterRange.collapse(true);
         selection.removeAllRanges();
         selection.addRange(afterRange);
       }
-    } else {
-      editorRef.current.insertAdjacentHTML("beforeend", htmlBlock);
     }
     handleInput();
   };
@@ -2490,8 +2641,10 @@ export default function EditorPreview({
                 value={title}
                 disabled={userRole === "viewer"}
                 onChange={(e) => {
-                  setTitle(e.target.value);
-                  onUpdateTitle(doc.id, e.target.value);
+                  const nextTitle = e.target.value;
+                  setTitle(nextTitle);
+                  setFullDoc((prev) => (prev ? { ...prev, title: nextTitle } : prev));
+                  onUpdateTitle(doc.id, nextTitle);
                 }}
                 aria-label="Document title"
                 placeholder="Untitled document"
@@ -2664,6 +2817,7 @@ export default function EditorPreview({
             <AnimatePresence>
               {selectedImage && userRole !== "viewer" && (
                 <motion.div
+                  ref={imageToolbarRef}
                   initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.96, y: 4 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96 }}
@@ -2722,6 +2876,17 @@ export default function EditorPreview({
                     placeholder="Add caption..."
                     value={selectedImage.caption}
                     onChange={(e) => updateSelectedImage({ caption: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" || e.key === "Enter") {
+                        e.preventDefault();
+                        const figures = editorRef.current?.querySelectorAll('figure[data-crdt-block="image"]');
+                        const fig = figures?.[selectedImage.index] as HTMLElement | undefined;
+                        setSelectedImage(null);
+                        if (fig) {
+                          exitBlockToParagraph(fig);
+                        }
+                      }
+                    }}
                     className="flex-1 min-w-[140px] rounded-lg border border-border bg-paper px-2.5 py-1 text-xs text-ink outline-hidden focus:border-terracotta"
                   />
 

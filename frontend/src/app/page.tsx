@@ -328,10 +328,30 @@ export default function Home() {
     );
   };
 
+  const titleSaveTimersRef = React.useRef<Record<string, number>>({});
+
   const handleUpdateTitle = (id: string, newTitle: string) => {
     setDocuments(prev =>
       prev.map(doc => (doc.id === id ? { ...doc, title: newTitle, lastEdited: "Just now" } : doc))
     );
+
+    const existingTimer = titleSaveTimersRef.current[id];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+
+    const trimmed = newTitle.trim();
+    if (!trimmed) return;
+
+    titleSaveTimersRef.current[id] = window.setTimeout(async () => {
+      delete titleSaveTimersRef.current[id];
+      try {
+        await updateDocumentTitle(id, trimmed);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "unknown error";
+        alert(`Failed to save document title: ${msg}`);
+      }
+    }, 450);
   };
 
   // Filter logic based on active tab in Sidebar and Search queries

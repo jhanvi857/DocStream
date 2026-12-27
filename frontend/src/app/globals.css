@@ -291,17 +291,34 @@ select:focus {
 .editor-canvas code,
 .editor-canvas pre {
   font-family: var(--font-mono), monospace;
-  background-color: var(--linen);
   border-radius: 0.375rem;
 }
 
 .editor-canvas pre {
-  padding: 0.875rem 1rem;
+  background-color: #1e2028;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 0.625rem;
+  padding: 0.875rem 1.125rem;
+  margin: 0.875rem 0;
   font-size: 0.875rem;
+  line-height: 1.6;
   overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.editor-canvas pre code {
+  background-color: transparent;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
 }
 
 .editor-canvas code {
+  background-color: var(--linen);
+  color: var(--terracotta);
+  border: 1px solid var(--border);
   padding: 0.125rem 0.375rem;
   font-size: 0.85em;
 }
@@ -378,20 +395,31 @@ select:focus {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
+  width: 100%;
   margin: 0.375rem 0;
 }
 
 .editor-canvas .crdt-checklist label {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
   gap: 0.5rem;
+  min-width: 0;
   cursor: pointer;
+}
+
+.editor-canvas .crdt-checklist label span {
+  flex: 1;
+  min-width: 0;
+  outline: none;
 }
 
 .editor-canvas .crdt-checklist input[type="checkbox"] {
   accent-color: var(--terracotta);
   width: 0.95rem;
   height: 0.95rem;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
