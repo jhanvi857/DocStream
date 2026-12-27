@@ -49,6 +49,12 @@ const WORKSPACE_TABS = [
     caption: "Distraction-free writing with live collaborator cursors, outline sidebar, and formatting bar.",
   },
   {
+    id: "slash",
+    label: "Slash Menu (/)",
+    screenshot: "/assets/screenshots/tab-slash-menu.png",
+    caption: "Type / anywhere in the editor to insert headings, checklists, 3×3 tables, code blocks, quotes, or images.",
+  },
+  {
     id: "templates",
     label: "Templates",
     screenshot: "/assets/screenshots/tab-templates.png",
@@ -753,6 +759,7 @@ export default function LandingPage({
                       <h3 className="text-xl sm:text-2xl font-semibold text-slate-900 mt-1">
                         {currentTab.id === "dashboard" && "Good evening, Team"}
                         {currentTab.id === "editor" && "Real-Time CRDT Canvas"}
+                        {currentTab.id === "slash" && "Slash Block Menu (/)"}
                         {currentTab.id === "templates" && "Readymade Document Templates"}
                         {currentTab.id === "history" && "History Preview & Restore Modal"}
                         {currentTab.id === "sharing" && "Granular Document Permissions"}
@@ -777,6 +784,8 @@ export default function LandingPage({
                             ["Q4 Product Spec", "Engineering RFC", "Release Checklist"][card - 1]}
                           {currentTab.id === "editor" &&
                             ["Instant Keystrokes", "Colored Cursors", "Clean Formatting"][card - 1]}
+                          {currentTab.id === "slash" &&
+                            ["Headings (H1–H3)", "Checklist & Table", "Code & Image Blocks"][card - 1]}
                           {currentTab.id === "templates" &&
                             ["Meeting Notes", "Research Brief", "Project Kickoff"][card - 1]}
                           {currentTab.id === "history" &&
@@ -1122,33 +1131,35 @@ export default function LandingPage({
                 ),
               },
               {
-                title: "Command Palette (⌘K)",
-                desc: "Jump between documents, search titles, and trigger actions in milliseconds.",
+                title: "Slash Block Menu (/)",
+                desc: "Type / anywhere to insert headings, checklists, 3×3 tables, code blocks, or images.",
                 visual: (
                   <div className="h-44 rounded-2xl bg-[#F4F8FF] border border-slate-200/70 p-4 flex flex-col justify-between">
-                    <div className="rounded-xl bg-white border border-slate-200/90 px-3 py-2 flex items-center justify-between shadow-2xs">
-                      <span className="inline-flex items-center gap-2 text-[11px] text-slate-400">
-                        <Command className="w-3.5 h-3.5 text-[#2F7CF6]" />
-                        Search docs or actions...
+                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                      <span className="inline-flex items-center gap-1.5 text-[#2F7CF6] font-semibold">
+                        <Command className="w-3.5 h-3.5" /> Insert Block
                       </span>
-                      <kbd className="text-[9.5px] font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
-                        ⌘K
+                      <kbd className="text-[10px] font-mono bg-white border border-slate-200/80 text-slate-600 px-1.5 py-0.5 rounded">
+                        /
                       </kbd>
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="rounded-xl bg-white border border-slate-200/80 p-2 shadow-2xs space-y-1">
                       {[
-                        { label: "New document", hint: "Create" },
-                        { label: "Q4 Launch Notes", hint: "Open doc" },
-                      ].map((row, idx) => (
+                        { label: "Heading 1", key: "H1", active: true },
+                        { label: "Checklist", key: "☑", active: false },
+                        { label: "Table (3×3)", key: "⊞", active: false },
+                        { label: "Code block", key: "</>", active: false },
+                      ].map((row) => (
                         <div
                           key={row.label}
-                          className={`rounded-xl px-3 py-1.5 flex items-center justify-between text-[11px] ${idx === 0
+                          className={`rounded-lg px-2.5 py-1 flex items-center justify-between text-[10.5px] ${
+                            row.active
                               ? "bg-[#EAF2FF] text-[#1D4ED8] font-semibold"
-                              : "bg-white/80 text-slate-700 border border-slate-200/60"
-                            }`}
+                              : "text-slate-600"
+                          }`}
                         >
                           <span>{row.label}</span>
-                          <span className="text-[9.5px] opacity-75">{row.hint}</span>
+                          <span className="font-mono text-[9.5px] text-slate-400">{row.key}</span>
                         </div>
                       ))}
                     </div>
