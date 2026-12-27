@@ -957,7 +957,7 @@ export default function EditorPreview({
             const errMsg = msg.payload?.error || "Sync error occurred";
             console.error("WS Application error:", msg.payload);
             setWsError(errMsg);
-            if (errOpID && (errCode === "FORBIDDEN" || errCode === "INVALID")) {
+            if (errOpID && (errCode === "FORBIDDEN" || errCode === "INVALID" || errCode === "NOT_FOUND")) {
               // Permanent rejection: drop from outbox so it doesn't retry forever
               removeOpFromOutbox(errOpID);
               if (outboxRef.current.length === 0) {
@@ -1724,12 +1724,14 @@ export default function EditorPreview({
       updateOutline();
     }, 300);
 
-    // Trigger saved status timer
+    // Trigger saved status timer only when all ops have been acknowledged by the server
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      setSaveStatus("saved");
+      if (outboxRef.current.length === 0) {
+        setSaveStatus("saved");
+      }
     }, 600);
 
     // Broadcast updated cursor offset

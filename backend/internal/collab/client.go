@@ -71,7 +71,7 @@ func NewClient(userID, userName, docID string, role document.Role, isPendingAuth
 		userName:      userName,
 		docID:         docID,
 		conn:          conn,
-		send:          make(chan ws.Message, 256),
+		send:          make(chan ws.Message, 4096),
 		hub:           hub,
 		role:          role,
 		isPendingAuth: isPendingAuth,

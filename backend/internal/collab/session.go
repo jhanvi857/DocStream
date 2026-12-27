@@ -180,9 +180,21 @@ func (s *Session) StartWorker(h *Hub) {
 				batch := s.opsQueue
 				s.opsQueue = nil
 				s.opsMu.Unlock()
-				for _, hm := range batch {
+				for i := 0; i < len(batch); {
 					s.drainLifecycle(h)
-					h.handleSessionMessage(s, hm)
+					if batch[i].message.Type == ws.MsgTypeOp {
+						j := i + 1
+						for j < len(batch) && batch[j].message.Type == ws.MsgTypeOp && j-i < 250 {
+							j++
+						}
+						if j-i > 1 {
+							h.handleSessionOpBatch(s, batch[i:j])
+							i = j
+							continue
+						}
+					}
+					h.handleSessionMessage(s, batch[i])
+					i++
 				}
 				continue
 			}
@@ -939,6 +951,134 @@ func (s *Session) ApplyOp(ctx context.Context, op crdt.Op, excludeClient *Client
 		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 
+	return nil
+}
+
+type pendingBatchOp struct {
+	op     crdt.Op
+	client *Client
+}
+
+// ApplyOpsBatch persists a batch of CRDT operations in a single DB round-trip before applying locally and broadcasting.
+func (s *Session) ApplyOpsBatch(ctx context.Context, items []pendingBatchOp) error {
+	if len(items) == 0 {
+		return nil
+	}
+
+	s.mu.Lock()
+	now := time.Now()
+	dbOps := make([]*version.Op, 0, len(items))
+	validItems := make([]pendingBatchOp, 0, len(items))
+
+	for _, item := range items {
+		op := item.op
+		op.CreatedAt = now
+		if op.OpType != "insert" && op.OpType != "delete" {
+			continue
+		}
+		vcJSON, _ := json.Marshal(op.VectorClock)
+		opID := op.ID
+		if _, err := uuid.Parse(opID); err != nil {
+			opID = uuid.New().String()
+		}
+		dbOps = append(dbOps, &version.Op{
+			ID:          opID,
+			DocID:       op.DocID,
+			UserID:      op.UserID,
+			OpType:      op.OpType,
+			CharID:      op.CharID,
+			Char:        op.Char,
+			AfterID:     op.AfterID,
+			IsDeleted:   op.IsDeleted,
+			VectorClock: vcJSON,
+			CreatedAt:   now,
+		})
+		validItems = append(validItems, pendingBatchOp{op: op, client: item.client})
+	}
+
+	if len(dbOps) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+
+	persistCtx, cancelPersist := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelPersist()
+
+	shouldSnapshot, err := s.vService.PersistOpsBatch(persistCtx, dbOps)
+	if err != nil {
+		s.mu.Unlock()
+		slog.Error("failed to persist operation batch in DB", "error", err, "docID", s.docID, "count", len(dbOps))
+		return err
+	}
+
+	var slowClients []*Client
+	for _, item := range validItems {
+		op := item.op
+		if err := s.crdtDoc.Apply(op); err != nil {
+			slog.Error("failed to apply op in batch", "error", err, "docID", s.docID, "opID", op.ID)
+			continue
+		}
+		s.dirty = true
+
+		if s.pubSub != nil {
+			pubCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if err := s.pubSub.PublishOp(pubCtx, s.docID, op); err != nil {
+				slog.Error("failed to publish operation to Redis Pub/Sub", "error", err, "docID", s.docID)
+			}
+			cancel()
+		}
+
+		payload, err := json.Marshal(op)
+		if err != nil {
+			continue
+		}
+		msg := ws.Message{
+			Type:    ws.MsgTypeOp,
+			DocID:   s.docID,
+			Payload: payload,
+		}
+
+		if item.client != nil && s.clients[item.client] {
+			ackPayload, _ := json.Marshal(ws.AckPayload{
+				OpID:   op.ID,
+				CharID: op.CharID,
+			})
+			select {
+			case item.client.send <- ws.Message{Type: ws.MsgTypeAck, DocID: s.docID, Payload: ackPayload}:
+			default:
+				slowClients = append(slowClients, item.client)
+			}
+		}
+
+		for client := range s.clients {
+			if item.client != nil && client.id == item.client.id {
+				continue
+			}
+			select {
+			case client.send <- msg:
+			default:
+				slowClients = append(slowClients, client)
+			}
+		}
+	}
+
+	if shouldSnapshot {
+		snapshotBytes, err := s.crdtDoc.ToJSON()
+		if err == nil {
+			nextVersion := s.snapshotVersion + 1
+			if err := s.vService.SaveSnapshot(persistCtx, s.docID, snapshotBytes, nextVersion); err != nil {
+				slog.Error("failed to save snapshot in DB", "error", err, "docID", s.docID)
+			} else {
+				s.snapshotVersion = nextVersion
+				slog.Info("document snapshot saved", "docID", s.docID, "version", nextVersion)
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
+	}
 	return nil
 }
 

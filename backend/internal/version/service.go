@@ -8,6 +8,7 @@ import (
 // methods for managing document version history and snapshots.
 type Service interface {
 	PersistOp(ctx context.Context, op *Op) (bool, error)
+	PersistOpsBatch(ctx context.Context, ops []*Op) (bool, error)
 	LoadDocumentState(ctx context.Context, docID string) (json.RawMessage, []*Op, int, error)
 	SaveSnapshot(ctx context.Context, docID string, content json.RawMessage, version int) error
 	GetOpsAfter(ctx context.Context, docID string, offset int) ([]*Op, error)
@@ -35,6 +36,28 @@ func (s *service) PersistOp(ctx context.Context, op *Op) (bool, error) {
 	}
 
 	count, err := s.repo.GetOpsCountSince(ctx, op.DocID, snapshotAt)
+	if err != nil {
+		return false, err
+	}
+
+	return count >= 100, nil
+}
+
+func (s *service) PersistOpsBatch(ctx context.Context, ops []*Op) (bool, error) {
+	if len(ops) == 0 {
+		return false, nil
+	}
+	if err := s.repo.SaveOpsBatch(ctx, ops); err != nil {
+		return false, err
+	}
+
+	docID := ops[0].DocID
+	_, _, snapshotAt, err := s.repo.GetLatestSnapshot(ctx, docID)
+	if err != nil {
+		return false, err
+	}
+
+	count, err := s.repo.GetOpsCountSince(ctx, docID, snapshotAt)
 	if err != nil {
 		return false, err
 	}

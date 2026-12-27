@@ -18,6 +18,10 @@ func (m *mockVersionRepo) SaveOp(ctx context.Context, op *Op) error {
 	m.ops = append(m.ops, op)
 	return nil
 }
+func (m *mockVersionRepo) SaveOpsBatch(ctx context.Context, ops []*Op) error {
+	m.ops = append(m.ops, ops...)
+	return nil
+}
 func (m *mockVersionRepo) GetOpsSince(ctx context.Context, docID string, since time.Time) ([]*Op, error) {
 	return m.ops, nil
 }

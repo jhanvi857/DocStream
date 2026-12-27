@@ -28,6 +28,7 @@ type OpWithUser struct {
 // manage db interaction for operations and snapshots.
 type Repository interface {
 	SaveOp(ctx context.Context, op *Op) error
+	SaveOpsBatch(ctx context.Context, ops []*Op) error
 	GetOpsSince(ctx context.Context, docID string, since time.Time) ([]*Op, error)
 	GetOpsCountSince(ctx context.Context, docID string, since time.Time) (int, error)
 	GetLatestSnapshot(ctx context.Context, docID string) (json.RawMessage, int, time.Time, error)
@@ -92,6 +93,60 @@ func (r *postgresRepository) SaveOp(ctx context.Context, op *Op) error {
 	if _, err := r.pool.Exec(ctx, guestQuery,
 		opID, op.DocID, guestLabel, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt); err != nil {
 		return fmt.Errorf("failed to save guest op: %w", err)
+	}
+	return nil
+}
+
+func (r *postgresRepository) SaveOpsBatch(ctx context.Context, ops []*Op) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	const userQuery = `
+		INSERT INTO ops_log (id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
+		VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO NOTHING`
+	const guestQuery = `
+		INSERT INTO ops_log (id, doc_id, user_id, guest_label, op_type, char_id, char, after_id, is_deleted, vector_clock, created_at)
+		VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO NOTHING`
+
+	for _, op := range ops {
+		opID := op.ID
+		if _, err := uuid.Parse(opID); err != nil {
+			opID = uuid.New().String()
+		}
+		createdAt := op.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = time.Now()
+		}
+		var isValidUser bool
+		if op.UserID != "" {
+			if _, err := uuid.Parse(op.UserID); err == nil {
+				isValidUser = true
+			}
+		}
+		if isValidUser {
+			batch.Queue(userQuery, opID, op.DocID, op.UserID, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt)
+		} else {
+			guestLabel := op.GuestLabel
+			if guestLabel == "" {
+				guestLabel = op.UserID
+			}
+			if guestLabel == "" {
+				guestLabel = "guest"
+			}
+			batch.Queue(guestQuery, opID, op.DocID, guestLabel, op.OpType, op.CharID, op.Char, op.AfterID, op.IsDeleted, op.VectorClock, createdAt)
+		}
+	}
+
+	br := r.pool.SendBatch(ctx, batch)
+	defer br.Close()
+
+	for range ops {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("failed to save op in batch: %w", err)
+		}
 	}
 	return nil
 }

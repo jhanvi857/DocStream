@@ -158,6 +158,9 @@ type mockVersionSvc struct{}
 func (m *mockVersionSvc) PersistOp(ctx context.Context, op *version.Op) (bool, error) {
 	return false, nil
 }
+func (m *mockVersionSvc) PersistOpsBatch(ctx context.Context, ops []*version.Op) (bool, error) {
+	return false, nil
+}
 func (m *mockVersionSvc) LoadDocumentState(ctx context.Context, docID string) (json.RawMessage, []*version.Op, int, error) {
 	return []byte("[]"), nil, 0, nil
 }

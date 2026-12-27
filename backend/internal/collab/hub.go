@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"docstream/internal/auth"
@@ -222,10 +223,14 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 
 		if err := session.ApplyOp(hm.ctx, op, hm.client); err != nil {
 			slog.Error("failed to apply CRDT operation", "error", err, "docID", session.docID, "opID", op.ID)
+			code := "APPLY_FAILED"
+			if strings.Contains(err.Error(), "23503") || strings.Contains(err.Error(), "ops_log_doc_id_fkey") {
+				code = "NOT_FOUND"
+			}
 			errPayload, _ := json.Marshal(ws.ErrorPayload{
 				Error: err.Error(),
 				OpID:  op.ID,
-				Code:  "APPLY_FAILED",
+				Code:  code,
 			})
 			session.SendToClient(hm.client, ws.Message{
 				Type:    ws.MsgTypeError,
@@ -274,6 +279,60 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 			return
 		}
 		session.BroadcastStyle(hm.ctx, hm.message.Payload, hm.client)
+	}
+}
+
+// handleSessionOpBatch validates and persists a batch of consecutive op messages for a session.
+func (h *Hub) handleSessionOpBatch(session *Session, batch []hubMessage) {
+	items := make([]pendingBatchOp, 0, len(batch))
+	for _, hm := range batch {
+		if hm.client.IsPendingAuth() {
+			session.ConfirmGuest(hm.ctx, hm.client)
+		}
+		var op crdt.Op
+		if err := json.Unmarshal(hm.message.Payload, &op); err != nil {
+			slog.Error("failed to unmarshal op payload in batch", "error", err)
+			continue
+		}
+		clientRole := hm.client.Role()
+		clientUserID := hm.client.UserID()
+		if clientRole != document.RoleEditor && clientRole != document.RoleOwner {
+			errPayload, _ := json.Marshal(ws.ErrorPayload{
+				Error: "insufficient permissions to edit document",
+				OpID:  op.ID,
+				Code:  "FORBIDDEN",
+			})
+			session.SendToClient(hm.client, ws.Message{
+				Type:    ws.MsgTypeError,
+				DocID:   session.docID,
+				Payload: errPayload,
+			})
+			continue
+		}
+		op.UserID = clientUserID
+		op.DocID = session.docID
+		items = append(items, pendingBatchOp{op: op, client: hm.client})
+	}
+	if len(items) == 0 {
+		return
+	}
+	if err := session.ApplyOpsBatch(batch[0].ctx, items); err != nil {
+		code := "APPLY_FAILED"
+		if strings.Contains(err.Error(), "23503") || strings.Contains(err.Error(), "ops_log_doc_id_fkey") {
+			code = "NOT_FOUND"
+		}
+		for _, item := range items {
+			errPayload, _ := json.Marshal(ws.ErrorPayload{
+				Error: err.Error(),
+				OpID:  item.op.ID,
+				Code:  code,
+			})
+			session.SendToClient(item.client, ws.Message{
+				Type:    ws.MsgTypeError,
+				DocID:   session.docID,
+				Payload: errPayload,
+			})
+		}
 	}
 }
 

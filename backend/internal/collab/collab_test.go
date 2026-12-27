@@ -34,6 +34,13 @@ func (m *mockVersionService) PersistOp(ctx context.Context, op *version.Op) (boo
 	return false, nil
 }
 
+func (m *mockVersionService) PersistOpsBatch(ctx context.Context, ops []*version.Op) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ops = append(m.ops, ops...)
+	return false, nil
+}
+
 func (m *mockVersionService) LastOp() *version.Op {
 	m.mu.Lock()
 	defer m.mu.Unlock()
