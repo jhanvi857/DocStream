@@ -1405,59 +1405,88 @@ export default function EditorPreview({
 
   const insertImageBlockAtCaret = (htmlBlock: string) => {
     if (!editorRef.current) return;
-    editorRef.current.focus();
+    const editor = editorRef.current;
+    editor.focus();
+
+    const temp = document.createElement("div");
+    temp.innerHTML = htmlBlock;
+    const nodes = Array.from(temp.childNodes);
+    if (nodes.length === 0) return;
+    const insertedLastNode = nodes[nodes.length - 1];
+
+    const isBlockInsert =
+      insertedLastNode instanceof HTMLElement &&
+      (insertedLastNode.tagName === "FIGURE" ||
+        insertedLastNode.tagName === "HR" ||
+        insertedLastNode.tagName === "TABLE" ||
+        insertedLastNode.tagName === "PRE" ||
+        insertedLastNode.tagName === "BLOCKQUOTE" ||
+        insertedLastNode.classList.contains("crdt-checklist"));
+
     const selection = window.getSelection();
-    let insertedLastNode: Node | null = null;
-    if (selection && selection.rangeCount > 0 && editorRef.current.contains(selection.anchorNode)) {
+    if (isBlockInsert && selection && selection.rangeCount > 0 && editor.contains(selection.anchorNode)) {
+      let topBlock: Node | null = selection.anchorNode;
+      while (topBlock && topBlock.parentNode !== editor) {
+        topBlock = topBlock.parentNode;
+      }
+      if (topBlock && topBlock.parentNode === editor) {
+        let anchor: Node = topBlock;
+        for (const n of nodes) {
+          if (anchor instanceof Element) {
+            anchor.insertAdjacentElement("afterend", n as Element);
+          } else {
+            editor.insertBefore(n, anchor.nextSibling);
+          }
+          anchor = n;
+        }
+      } else {
+        for (const n of nodes) editor.appendChild(n);
+      }
+    } else if (selection && selection.rangeCount > 0 && editor.contains(selection.anchorNode)) {
       const range = selection.getRangeAt(0);
       range.deleteContents();
-      const temp = document.createElement("div");
-      temp.innerHTML = htmlBlock;
       const frag = document.createDocumentFragment();
-      while (temp.firstChild) {
-        insertedLastNode = temp.firstChild;
-        frag.appendChild(temp.firstChild);
-      }
+      for (const n of nodes) frag.appendChild(n);
       range.insertNode(frag);
     } else {
-      const temp = document.createElement("div");
-      temp.innerHTML = htmlBlock;
-      while (temp.firstChild) {
-        insertedLastNode = temp.firstChild;
-        editorRef.current.appendChild(temp.firstChild);
-      }
+      for (const n of nodes) editor.appendChild(n);
     }
 
-    if (insertedLastNode) {
-      const isNonEditableBlock =
-        insertedLastNode instanceof HTMLElement &&
-        (insertedLastNode.tagName === "FIGURE" ||
-          insertedLastNode.tagName === "HR" ||
-          insertedLastNode.tagName === "TABLE" ||
-          insertedLastNode.getAttribute("contenteditable") === "false");
+    const isNonEditableBlock =
+      insertedLastNode instanceof HTMLElement &&
+      (insertedLastNode.tagName === "FIGURE" ||
+        insertedLastNode.tagName === "HR" ||
+        insertedLastNode.tagName === "TABLE" ||
+        insertedLastNode.tagName === "PRE" ||
+        insertedLastNode.getAttribute("contenteditable") === "false");
 
-      if (isNonEditableBlock && insertedLastNode instanceof HTMLElement) {
-        const nextEl = insertedLastNode.nextElementSibling;
-        const targetParagraph =
-          nextEl && nextEl.tagName === "P" ? nextEl : document.createElement("p");
-        if (!nextEl || nextEl.tagName !== "P") {
-          targetParagraph.innerHTML = "<br>";
-          insertedLastNode.insertAdjacentElement("afterend", targetParagraph);
-        }
-        if (selection) {
-          const afterRange = document.createRange();
-          afterRange.setStart(targetParagraph, 0);
-          afterRange.collapse(true);
-          selection.removeAllRanges();
-          selection.addRange(afterRange);
-        }
-      } else if (selection) {
-        const afterRange = document.createRange();
-        afterRange.setStartAfter(insertedLastNode);
-        afterRange.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(afterRange);
+    if (isNonEditableBlock && insertedLastNode instanceof HTMLElement) {
+      const nextEl = insertedLastNode.nextElementSibling;
+      const targetParagraph =
+        nextEl && nextEl.tagName === "P" ? (nextEl as HTMLElement) : document.createElement("p");
+      if (!nextEl || nextEl.tagName !== "P") {
+        targetParagraph.innerHTML = "<br>";
+        insertedLastNode.insertAdjacentElement("afterend", targetParagraph);
       }
+      const placeCaret = () => {
+        if (!editorRef.current || !targetParagraph.isConnected) return;
+        editorRef.current.focus();
+        const sel = window.getSelection();
+        if (!sel) return;
+        const afterRange = document.createRange();
+        afterRange.setStart(targetParagraph, 0);
+        afterRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+      };
+      placeCaret();
+      requestAnimationFrame(placeCaret);
+    } else if (selection) {
+      const afterRange = document.createRange();
+      afterRange.setStartAfter(insertedLastNode);
+      afterRange.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(afterRange);
     }
     handleInput();
   };
@@ -1534,6 +1563,19 @@ export default function EditorPreview({
     const figure = target.closest('figure[data-crdt-block="image"]') as HTMLElement | null;
     if (!figure) {
       setSelectedImage(null);
+      // If user clicked the empty space in editorRef below a non-editable block, ensure a writable <p> exists and focus it
+      if (target === editorRef.current) {
+        const lastEl = editorRef.current.lastElementChild;
+        if (
+          lastEl &&
+          (lastEl.tagName === "FIGURE" ||
+            lastEl.tagName === "PRE" ||
+            lastEl.tagName === "TABLE" ||
+            lastEl.tagName === "HR")
+        ) {
+          exitBlockToParagraph(lastEl as HTMLElement);
+        }
+      }
       return;
     }
 
