@@ -183,7 +183,7 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
             {activeStep < steps.length - 1 ? (
               <button
                 onClick={() => setActiveStep(p => p + 1)}
-                className="inline-flex items-center justify-center gap-1 bg-[#7A2E3A] hover:bg-[#9B0A2E] text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-md shadow-crimson/10 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 bg-[#2F7CF6] hover:bg-[#2563EB] text-white px-4 py-2 rounded-full text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <span>Next Feature</span>
                 <ChevronRight className="h-4.5 w-4.5" />
@@ -191,7 +191,7 @@ export default function WatchDemoModal({ isOpen, onClose, onAction, isAuthentica
             ) : (
               <button
                 onClick={onAction || onClose}
-                className="inline-flex items-center justify-center gap-1 bg-crimson hover:bg-crimson-hover text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-md shadow-crimson/10 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 bg-[#0F172A] hover:bg-slate-800 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <CheckCircle className="h-4.5 w-4.5" />
                 <span>{isAuthenticated ? "Go to Dashboard" : "Get Started Now"}</span>
