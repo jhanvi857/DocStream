@@ -2,6 +2,7 @@
 
 import React from "react";
 import { FileText, Users, Star, Trash2, Plus, HardDrive, Folder, BookOpen, User } from "lucide-react";
+import DocStreamLogo from "../DocStreamLogo";
 
 interface SidebarProps {
   activeTab: string;
@@ -64,26 +65,12 @@ export default function Sidebar({
 
       {/* Sidebar Container */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-40 flex w-60 flex-col border-r border-[#E5E7EB] bg-[#FAFBFC] text-[#111827] px-4 py-5 transition-transform duration-300 ease-in-out lg:translate-x-0 ${isOpen ? "translate-x-0" : "-translate-x-full lg:static lg:flex"
+        className={`fixed top-0 bottom-0 left-0 z-40 flex w-60 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] px-4 py-5 transition-transform duration-300 ease-in-out lg:translate-x-0 ${isOpen ? "translate-x-0" : "-translate-x-full lg:static lg:flex"
           }`}
       >
         {/* Brand Header */}
-        <div className="flex items-center gap-2.5 px-2 pb-5">
-          <div className="h-7 w-7 rounded-lg bg-[#7A2E3A] flex items-center justify-center shadow-xs">
-            <svg
-              className="h-4 w-4 text-white"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 19l7-7 3 3-7 7-3-3z" />
-              <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-            </svg>
-          </div>
-          <span className="font-sans font-bold text-xl text-[#111827] tracking-tight">DocStream</span>
+        <div className="px-2 pb-5">
+          <DocStreamLogo />
         </div>
 
         {/* Primary "+ New document" CTA */}
@@ -94,7 +81,7 @@ export default function Sidebar({
               onCreateDoc();
               onClose();
             }}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#7A2E3A] hover:bg-[#7A0226] text-white px-4 py-2.5 text-xs font-semibold shadow-xs transition-all hover:-translate-y-0.5 active:scale-[0.98] mb-6 cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 rounded-full bg-[#2F7CF6] hover:bg-[#2563EB] text-white px-4 py-2.5 text-xs font-semibold shadow-[0_6px_18px_rgba(47,124,246,0.24)] transition-all hover:-translate-y-0.5 active:scale-[0.98] mb-6 cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             <span>New document</span>
@@ -115,20 +102,20 @@ export default function Sidebar({
                   onClose();
                 }}
                 className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${isActive
-                  ? "bg-white text-[#111827] font-semibold border border-[#E5E7EB] shadow-2xs"
-                  : "text-[#6B7280] hover:bg-white/70 hover:text-[#111827] font-medium"
+                  ? "bg-[#EAF2FF] text-[#1D4ED8] font-semibold border border-[#BFDBFE]/60"
+                  : "text-[#64748B] hover:bg-white hover:text-[#0F172A] font-medium"
                   }`}
               >
                 <div className="flex items-center gap-2.5">
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${isActive ? "text-[#7A2E3A]" : "text-[#6B7280]"
+                    className={`h-4 w-4 shrink-0 ${isActive ? "text-[#2F7CF6]" : "text-[#64748B]"
                       }`}
                   />
                   <span>{item.label}</span>
                 </div>
                 {item.count > 0 && (
                   <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${isActive ? "bg-[#FAFBFC] text-[#111827]" : "text-[#6B7280]"
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${isActive ? "bg-white text-[#1D4ED8]" : "text-[#64748B]"
                       }`}
                   >
                     {item.count}
@@ -139,9 +126,9 @@ export default function Sidebar({
           })}
         </div>
 
-        {/* Collections (matches workspace mockup) */}
-        <div className="mt-6 pt-5 border-t border-[#E5E7EB] space-y-1">
-          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#6B7280]">
+        {/* Collections */}
+        <div className="mt-6 pt-5 border-t border-[#E2E8F0] space-y-1">
+          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
             Collections
           </div>
           {[
@@ -159,9 +146,9 @@ export default function Sidebar({
                   onSelectCollection?.(col.query);
                   onClose();
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#6B7280] hover:bg-white/70 hover:text-[#111827] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#64748B] hover:bg-white hover:text-[#0F172A] transition-colors cursor-pointer"
               >
-                <ColIcon className="h-3.5 w-3.5 text-[#6B7280]" />
+                <ColIcon className="h-3.5 w-3.5 text-[#64748B]" />
                 <span>{col.label}</span>
               </button>
             );
@@ -169,17 +156,17 @@ export default function Sidebar({
         </div>
 
         {/* Bottom Storage Bar */}
-        <div className="border-t border-[#E5E7EB] pt-4 mt-auto">
+        <div className="border-t border-[#E2E8F0] pt-4 mt-auto">
           <div className="px-1">
-            <div className="flex items-center justify-between text-[10px] font-medium text-[#6B7280] mb-1.5">
+            <div className="flex items-center justify-between text-[10px] font-medium text-[#64748B] mb-1.5">
               <span className="flex items-center gap-1">
                 <HardDrive className="h-3 w-3" /> Storage
               </span>
               <span className="font-mono">{formattedUsed} / {formattedLimit}</span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-[#E5E7EB] overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
               <div
-                className="h-full bg-[#7A2E3A] rounded-full transition-all duration-300"
+                className="h-full bg-[#2F7CF6] rounded-full transition-all duration-300"
                 style={{ width: `${percentage}%` }}
               />
             </div>

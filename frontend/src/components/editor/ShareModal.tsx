@@ -129,7 +129,7 @@ export default function ShareModal({
       label: isOwner ? `${currentEmail ? currentEmail.split("@")[0] : "You"} (You)` : "Document Owner",
       initials: isOwner && currentEmail ? currentEmail.substring(0, 2).toUpperCase() : "OW",
       role: "Owner",
-      color: "#8A493F",
+      color: "#2F7CF6",
     },
   ];
 

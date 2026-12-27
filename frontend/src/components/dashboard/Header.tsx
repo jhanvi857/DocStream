@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Search, Bell, Plus, Menu, Globe, LogOut } from "lucide-react";
 import { getEmail, logout } from "@/lib/api";
+import DocStreamLogo from "../DocStreamLogo";
 
 interface HeaderProps {
   onMenuToggle: () => void;
@@ -52,7 +53,7 @@ export default function Header({
           onClick={onGoHome}
           className="flex items-center gap-2 cursor-pointer lg:hidden"
         >
-          <span className="font-sans font-bold tracking-tight text-lg text-ink">DocStream</span>
+          <DocStreamLogo size="sm" />
         </button>
       </div>
 
@@ -87,7 +88,7 @@ export default function Header({
           type="button"
           onClick={onCreateDoc}
           aria-label="Create new document"
-          className="lg:hidden inline-flex items-center gap-1 rounded-xl bg-terracotta hover:bg-terracotta-hover text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+          className="lg:hidden inline-flex items-center gap-1 rounded-full bg-[#2F7CF6] hover:bg-[#2563EB] text-white px-3.5 py-1.5 text-xs font-semibold shadow-xs cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">New</span>
@@ -143,7 +144,7 @@ export default function Header({
             aria-label="Account menu"
             className="flex items-center rounded-full ring-2 ring-border hover:ring-terracotta/50 transition-all p-0.5 cursor-pointer"
           >
-            <div className="h-7 w-7 rounded-full bg-[#7A2E3A] text-white font-semibold text-[10px] flex items-center justify-center leading-none select-none">
+            <div className="h-7 w-7 rounded-full bg-[#2F7CF6] text-white font-semibold text-[10px] flex items-center justify-center leading-none select-none shadow-2xs">
               {initials}
             </div>
           </button>

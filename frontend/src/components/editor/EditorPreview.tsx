@@ -1902,7 +1902,7 @@ export default function EditorPreview({
       className="flex flex-1 flex-col bg-paper text-ink min-h-screen transition-colors duration-300"
     >
       {/* Slim Top Bar */}
-      <header className="flex h-14 w-full items-center justify-between border-b border-border bg-canvas/90 backdrop-blur-sm px-3 sm:px-5 transition-colors duration-300 z-20">
+      <header className="flex h-14 w-full items-center justify-between border-b border-[#E2E8F0] bg-[#F4F8FF]/90 backdrop-blur-sm px-3 sm:px-5 transition-colors duration-300 z-20">
         {/* Left: Back, Mobile Outline Toggle, Breadcrumb */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <motion.button
@@ -2018,13 +2018,13 @@ export default function EditorPreview({
             <Star className={`h-4 w-4 ${doc.isFavorite ? "fill-current" : ""}`} />
           </motion.button>
 
-          {/* Terracotta Share Button */}
+          {/* Primary Share Button */}
           <motion.button
             type="button"
             onClick={() => setShowShareModal(true)}
             whileHover={shouldReduceMotion ? undefined : { y: -1 }}
             whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-terracotta hover:bg-terracotta-hover text-white px-3.5 py-1.5 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-full bg-terracotta hover:bg-terracotta-hover text-white px-4 py-1.5 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
           >
             {doc.isShared ? <Globe className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
             <span>Share</span>
@@ -2034,7 +2034,7 @@ export default function EditorPreview({
 
       {/* Formatting Toolbar Row */}
       <div
-        className={`flex items-center justify-between border-b border-border bg-canvas/80 px-3 sm:px-6 py-1.5 transition-colors duration-300 z-10 ${
+        className={`flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC]/95 px-3 sm:px-6 py-1.5 transition-colors duration-300 z-10 ${
           userRole === "viewer" ? "pointer-events-none opacity-60" : ""
         }`}
       >
@@ -2313,7 +2313,7 @@ export default function EditorPreview({
       <div className="flex flex-1 flex-row overflow-hidden relative">
         {/* Desktop Left Outline Sidebar */}
         {!isFocusMode && (
-          <aside className="hidden md:flex w-56 flex-col border-r border-border bg-paper/60 transition-colors duration-300 shrink-0">
+          <aside className="hidden md:flex w-56 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC] transition-colors duration-300 shrink-0">
             {outlineContent}
           </aside>
         )}
@@ -2354,8 +2354,8 @@ export default function EditorPreview({
           )}
         </AnimatePresence>
 
-        {/* Center Cream Canvas + White Document Card (~720px) */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-8 sm:py-12 flex flex-col items-center">
+        {/* Center Soft Sky-Slate Canvas + White Document Card (~720px) */}
+        <main className="flex-1 overflow-y-auto bg-[#F1F5FB] px-4 sm:px-8 py-8 sm:py-12 flex flex-col items-center">
           <div
             ref={docCardRef}
             data-theme={docStyle.theme}

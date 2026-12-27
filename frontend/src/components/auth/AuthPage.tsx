@@ -77,14 +77,23 @@ export default function AuthPage({ mode }: AuthPageProps) {
   };
 
   return (
-    <main className="relative min-h-screen overflow-hidden bg-[#f8f3f1] text-slate-900">
-      <div className="absolute inset-0 -z-20 bg-[radial-gradient(circle_at_top_left,rgba(147,3,46,0.18),transparent_32%),radial-gradient(circle_at_top_right,rgba(15,23,42,0.08),transparent_28%),linear-gradient(180deg,#fff8f6_0%,#f8f3f1_55%,#ffffff_100%)]" />
-      <div className="absolute inset-0 -z-10 bg-[linear-gradient(to_right,rgba(15,23,42,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(15,23,42,0.035)_1px,transparent_1px)] bg-size-[72px_72px] opacity-40" />
+    <main className="relative min-h-screen overflow-hidden bg-white text-[#0F172A] font-sans antialiased">
+      <div
+        className="absolute inset-0 -z-20"
+        style={{
+          background:
+            "linear-gradient(180deg, #98C5FA 0%, #CBE2FE 36%, #FAF3EC 74%, #FFFFFF 100%)",
+        }}
+      />
+      <div className="pointer-events-none absolute -top-24 left-1/4 -z-10 h-[280px] w-[480px] rounded-full bg-white/35 blur-3xl" />
 
       <div className="mx-auto flex min-h-screen max-w-3xl items-center justify-center px-6 py-8 lg:px-8">
-        <section className="w-full max-w-md rounded-4xl border border-white/80 bg-white/90 p-6 shadow-[0_30px_80px_rgba(15,23,42,0.12)] backdrop-blur-xl sm:p-8">
+        <section className="w-full max-w-md rounded-3xl border border-white/90 bg-white/92 p-6 shadow-[0_28px_70px_-15px_rgba(15,23,42,0.14)] backdrop-blur-xl sm:p-8">
           <div className="mb-8">
-            <h2 className="mt-3 font-display text-3xl font-bold tracking-tight text-slate-900">
+            <Link href="/" className="inline-flex items-center gap-2 text-xs font-semibold text-[#2F7CF6] hover:text-[#2563EB]">
+              <span>← Back to DocStream</span>
+            </Link>
+            <h2 className="mt-3 text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-[#0F172A]">
               {content.title}
             </h2>
           </div>
@@ -101,7 +110,7 @@ export default function AuthPage({ mode }: AuthPageProps) {
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block space-y-1.5 text-sm font-medium text-slate-700">
                   <span className="block">First name</span>
-                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 transition-colors focus-within:border-[#2F7CF6] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F7CF6]/15">
                     <Sparkles className="h-4 w-4 shrink-0 text-slate-400" />
                     <input
                       type="text"
@@ -113,7 +122,7 @@ export default function AuthPage({ mode }: AuthPageProps) {
                 </label>
                 <label className="block space-y-1.5 text-sm font-medium text-slate-700">
                   <span className="block">Workspace name</span>
-                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#FAFBFC] px-3.5 py-2.5 transition-colors focus-within:border-[#93032E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#93032E]/15">
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 transition-colors focus-within:border-[#2F7CF6] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F7CF6]/15">
                     <Sparkles className="h-4 w-4 shrink-0 text-slate-400" />
                     <input
                       type="text"
@@ -161,7 +170,7 @@ export default function AuthPage({ mode }: AuthPageProps) {
             <button
               type="submit"
               disabled={loading}
-              className="group inline-flex w-full items-center justify-center gap-2 rounded-xl mt-2 bg-[#93032E] px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-[#93032E]/20 transition-all hover:bg-[#7A0226] disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
+              className="group inline-flex w-full items-center justify-center gap-2 rounded-full mt-2 bg-[#2F7CF6] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_24px_rgba(47,124,246,0.28)] transition-all hover:bg-[#2563EB] disabled:opacity-75 disabled:cursor-not-allowed cursor-pointer"
             >
               {loading ? (
                 <>

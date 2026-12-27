@@ -452,7 +452,13 @@ export default function Home() {
               {/* Greeting Banner + Continue Writing (on My Documents home) */}
               {activeTab === "mydocs" && !searchQuery && (
                 <section className="mb-8">
-                  <div className="relative rounded-2xl bg-[#FAFBFC] border border-[#E5E7EB] p-6 sm:p-8 overflow-hidden shadow-xs">
+                  <div
+                    className="relative rounded-3xl border border-[#DCEBFF] p-6 sm:p-8 overflow-hidden shadow-xs"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, #EAF2FF 0%, #F5F9FF 55%, #FFFFFF 100%)",
+                    }}
+                  >
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                       <div className="md:col-span-8 space-y-5">
                         <div>
