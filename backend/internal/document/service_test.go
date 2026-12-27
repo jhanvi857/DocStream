@@ -14,6 +14,8 @@ import (
 type mockDocRepo struct {
 	docs        map[string]*Document
 	permissions map[string]map[string]Role
+	comments    map[string]*Comment
+	createErr   error
 	listCalls   int
 	getCalls    int
 }
@@ -22,6 +24,7 @@ func newMockDocRepo() *mockDocRepo {
 	return &mockDocRepo{
 		docs:        make(map[string]*Document),
 		permissions: make(map[string]map[string]Role),
+		comments:    make(map[string]*Comment),
 	}
 }
 
@@ -79,6 +82,52 @@ func (m *mockDocRepo) GetCollaborators(ctx context.Context, docID string) ([]*Co
 func (m *mockDocRepo) HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error) {
 	return nil, nil
 }
+func (m *mockDocRepo) ListComments(ctx context.Context, docID string) ([]*Comment, error) {
+	var out []*Comment
+	for _, c := range m.comments {
+		if c.DocID == docID {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+func (m *mockDocRepo) CreateComment(ctx context.Context, comment *Comment) error {
+	if m.createErr != nil {
+		return m.createErr
+	}
+	m.comments[comment.ID] = comment
+	return nil
+}
+func (m *mockDocRepo) GetCommentByID(ctx context.Context, docID string, commentID string) (*Comment, error) {
+	if c, ok := m.comments[commentID]; ok && c.DocID == docID {
+		return c, nil
+	}
+	return nil, errors.New("comment not found")
+}
+func (m *mockDocRepo) UpdateCommentResolved(ctx context.Context, docID string, commentID string, resolved bool) (*Comment, error) {
+	c, ok := m.comments[commentID]
+	if !ok || c.DocID != docID {
+		return nil, errors.New("comment not found")
+	}
+	c.Resolved = resolved
+	return c, nil
+}
+func (m *mockDocRepo) AddCommentReply(ctx context.Context, docID string, commentID string, reply CommentReply) (*Comment, error) {
+	c, ok := m.comments[commentID]
+	if !ok || c.DocID != docID {
+		return nil, errors.New("comment not found")
+	}
+	c.Replies = append(c.Replies, reply)
+	return c, nil
+}
+func (m *mockDocRepo) DeleteComment(ctx context.Context, docID string, commentID string) error {
+	c, ok := m.comments[commentID]
+	if !ok || c.DocID != docID {
+		return errors.New("comment not found")
+	}
+	delete(m.comments, commentID)
+	return nil
+}
 
 type mockUserRepo struct {
 	users map[string]*user.User
@@ -94,7 +143,14 @@ func (m *mockUserRepo) GetByEmail(ctx context.Context, email string) (*user.User
 	}
 	return nil, errors.New("user not found")
 }
-func (m *mockUserRepo) GetByID(ctx context.Context, id string) (*user.User, error) { return nil, nil }
+func (m *mockUserRepo) GetByID(ctx context.Context, id string) (*user.User, error) {
+	for _, u := range m.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return nil, errors.New("user not found")
+}
 func (m *mockUserRepo) Update(ctx context.Context, u *user.User) error             { return nil }
 
 type mockVersionSvc struct{}
@@ -243,5 +299,60 @@ func TestHistory_ChunkedRGAPositionsAndReconstruct(t *testing.T) {
 	}
 	if reconstructed != "aaaaaaaaaa" {
 		t.Errorf("expected 10 'a's, got %q", reconstructed)
+	}
+}
+
+func TestComments_PersistAndBroadcastOnlyOnSuccess(t *testing.T) {
+	docRepo := newMockDocRepo()
+	userRepo := &mockUserRepo{
+		users: map[string]*user.User{
+			"owner@example.com":  {ID: "owner-1", Email: "owner@example.com"},
+			"collab@example.com": {ID: "collab-1", Email: "collab@example.com"},
+		},
+	}
+	svc := NewService(docRepo, userRepo, &mockVersionSvc{}, nil, nil)
+
+	var broadcastEvents []string
+	svc.SetOnCommentChange(func(ctx context.Context, docID string, action string, comment *Comment, commentID string) {
+		broadcastEvents = append(broadcastEvents, action)
+	})
+
+	doc, err := svc.Create(context.Background(), "Comments Doc", "owner-1")
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if err := svc.Share(context.Background(), doc.ID, "collab@example.com", RoleEditor, "owner-1"); err != nil {
+		t.Fatalf("Share failed: %v", err)
+	}
+
+	// Collaborator creates a comment -> persisted and broadcast
+	created, err := svc.CreateComment(context.Background(), doc.ID, "collab-1", "Please check this paragraph", "paragraph")
+	if err != nil {
+		t.Fatalf("CreateComment failed: %v", err)
+	}
+	if created.Author != "collab" || created.Avatar != "CO" {
+		t.Errorf("unexpected author/avatar: %s / %s", created.Author, created.Avatar)
+	}
+	if len(broadcastEvents) != 1 || broadcastEvents[0] != "create" {
+		t.Errorf("expected 1 create broadcast, got %v", broadcastEvents)
+	}
+
+	// If DB fails, do not broadcast
+	docRepo.createErr = errors.New("db write failed")
+	if _, err := svc.CreateComment(context.Background(), doc.ID, "collab-1", "Should fail", ""); err == nil {
+		t.Fatal("expected CreateComment to fail on DB error")
+	}
+	if len(broadcastEvents) != 1 {
+		t.Errorf("expected no broadcast on DB error, got %v", broadcastEvents)
+	}
+	docRepo.createErr = nil
+
+	// Owner sees collaborator's comment
+	list, err := svc.ListComments(context.Background(), doc.ID, "owner-1")
+	if err != nil {
+		t.Fatalf("ListComments failed: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != created.ID {
+		t.Fatalf("expected owner to see collaborator comment, got %v", list)
 	}
 }

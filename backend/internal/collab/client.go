@@ -24,6 +24,7 @@ type Client struct {
 	id            string
 	mu            sync.RWMutex
 	userID        string
+	userName      string
 	docID         string
 	conn          *websocket.Conn
 	send          chan ws.Message
@@ -39,6 +40,15 @@ func (c *Client) UserID() string {
 	return c.userID
 }
 
+func (c *Client) UserName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.userName != "" {
+		return c.userName
+	}
+	return c.userID
+}
+
 func (c *Client) Role() document.Role {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -51,10 +61,14 @@ func (c *Client) IsPendingAuth() bool {
 	return c.isPendingAuth
 }
 
-func NewClient(userID, docID string, role document.Role, isPendingAuth bool, conn *websocket.Conn, hub *Hub) *Client {
+func NewClient(userID, userName, docID string, role document.Role, isPendingAuth bool, conn *websocket.Conn, hub *Hub) *Client {
+	if userName == "" {
+		userName = userID
+	}
 	return &Client{
 		id:            uuid.New().String(),
 		userID:        userID,
+		userName:      userName,
 		docID:         docID,
 		conn:          conn,
 		send:          make(chan ws.Message, 256),

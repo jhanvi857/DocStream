@@ -108,9 +108,13 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	// If guest, assign a random guest ID and set isPendingAuth if ticket was omitted from handshake
 	isPendingAuth := false
+	userName := ""
 	if userID == "" {
 		isPendingAuth = (ticketStr == "")
 		userID = "guest-" + uuid.New().String()[:8]
+		userName = "Guest"
+	} else {
+		userName = h.hub.ResolveUserName(r.Context(), userID)
 	}
 
 	// 3. Upgrade HTTP connection
@@ -135,7 +139,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. Instantiate and register the Client
-	client := NewClient(userID, docID, role, isPendingAuth, conn, h.hub)
+	client := NewClient(userID, userName, docID, role, isPendingAuth, conn, h.hub)
 	h.hub.register <- client
 
 	// 5. Spin up reader/writer routines

@@ -277,6 +277,75 @@ export async function deleteDocument(id: string): Promise<{ message: string }> {
   });
 }
 
+export interface Collaborator {
+  user_id: string;
+  email: string;
+  role: "owner" | "editor" | "viewer";
+}
+
+export interface DocumentCommentReply {
+  id: string;
+  user_id: string;
+  author: string;
+  avatar: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface DocumentComment {
+  id: string;
+  doc_id: string;
+  user_id: string;
+  author: string;
+  author_email: string;
+  avatar: string;
+  text: string;
+  rangeText?: string;
+  resolved: boolean;
+  replies: DocumentCommentReply[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getDocumentCollaborators(id: string): Promise<Collaborator[]> {
+  return fetchAPI<Collaborator[]>(`/documents/${id}/collaborators`, {
+    method: "GET",
+  });
+}
+
+export async function getDocumentComments(id: string): Promise<DocumentComment[]> {
+  return fetchAPI<DocumentComment[]>(`/documents/${id}/comments`, {
+    method: "GET",
+  });
+}
+
+export async function createDocumentComment(id: string, text: string, rangeText?: string): Promise<DocumentComment> {
+  return fetchAPI<DocumentComment>(`/documents/${id}/comments`, {
+    method: "POST",
+    body: JSON.stringify({ text, rangeText: rangeText || "" }),
+  });
+}
+
+export async function toggleResolveDocumentComment(id: string, commentId: string, resolved: boolean): Promise<DocumentComment> {
+  return fetchAPI<DocumentComment>(`/documents/${id}/comments/${commentId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ resolved }),
+  });
+}
+
+export async function replyToDocumentComment(id: string, commentId: string, text: string): Promise<DocumentComment> {
+  return fetchAPI<DocumentComment>(`/documents/${id}/comments/${commentId}/replies`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export async function deleteDocumentComment(id: string, commentId: string): Promise<void> {
+  await fetchAPI(`/documents/${id}/comments/${commentId}`, {
+    method: "DELETE",
+  });
+}
+
 export async function shareDocument(id: string, email: string, role: "editor" | "viewer"): Promise<{ message: string }> {
   return fetchAPI<{ message: string }>(`/documents/${id}/share`, {
     method: "POST",

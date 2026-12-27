@@ -24,10 +24,17 @@ type Service interface {
 	UpdateStyle(ctx context.Context, id string, style json.RawMessage, userID string) error
 	Delete(ctx context.Context, id string, userID string) error
 	Share(ctx context.Context, id string, colEmail string, role Role, userID string) error
+	GetCollaborators(ctx context.Context, docID string, userID string) ([]*Collaborator, error)
 	VerifyPermission(ctx context.Context, docID string, userID string, minRole Role) (bool, error)
 	GetRole(ctx context.Context, docID string, userID string) (Role, error)
 	UpdatePublicSharing(ctx context.Context, id string, enabled bool, role Role, userID string) error
 	SetOnPermissionChange(fn func(ctx context.Context, docID string, userID string))
+	SetOnCommentChange(fn func(ctx context.Context, docID string, action string, comment *Comment, commentID string))
+	ListComments(ctx context.Context, docID string, userID string) ([]*Comment, error)
+	CreateComment(ctx context.Context, docID string, userID string, text string, rangeText string) (*Comment, error)
+	ToggleResolveComment(ctx context.Context, docID string, commentID string, resolved bool, userID string) (*Comment, error)
+	AddCommentReply(ctx context.Context, docID string, commentID string, userID string, text string) (*Comment, error)
+	DeleteComment(ctx context.Context, docID string, commentID string, userID string) error
 	History(ctx context.Context, docID string, userID string, from int, limit int) ([]*HistoryOp, error)
 	ReconstructAt(ctx context.Context, docID string, userID string, opID string) (string, error)
 	HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error)
@@ -40,10 +47,15 @@ type service struct {
 	onCreate           func(docID string, title string)
 	onShare            func(ctx context.Context, docID string, email string)
 	onPermissionChange func(ctx context.Context, docID string, userID string)
+	onCommentChange    func(ctx context.Context, docID string, action string, comment *Comment, commentID string)
 }
 
 func (s *service) SetOnPermissionChange(fn func(ctx context.Context, docID string, userID string)) {
 	s.onPermissionChange = fn
+}
+
+func (s *service) SetOnCommentChange(fn func(ctx context.Context, docID string, action string, comment *Comment, commentID string)) {
+	s.onCommentChange = fn
 }
 
 // NewService instantiates a new document service.
@@ -270,6 +282,18 @@ func (s *service) Share(ctx context.Context, id string, colEmail string, role Ro
 	}
 
 	return nil
+}
+
+func (s *service) GetCollaborators(ctx context.Context, docID string, userID string) ([]*Collaborator, error) {
+	hasAccess, err := s.VerifyPermission(ctx, docID, userID, RoleViewer)
+	if err != nil {
+		return nil, err
+	}
+	if !hasAccess {
+		return nil, errors.New("forbidden: insufficient permission")
+	}
+
+	return s.docRepo.GetCollaborators(ctx, docID)
 }
 
 func (s *service) HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error) {

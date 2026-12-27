@@ -201,6 +201,11 @@ func (s *Session) StartSubscriber(ctx context.Context, rps *RedisPubSub) {
 					continue
 				}
 
+				if rmsg.Type == "comment_update" {
+					s.broadcastLocalComment(rmsg.CommentPayload)
+					continue
+				}
+
 				// Apply operations received from other server instances
 				if err := s.ApplyRemoteOp(subCtx, rmsg.Op); err != nil {
 					slog.Error("failed to apply remote operation", "error", err, "docID", s.docID)
@@ -217,6 +222,40 @@ func (s *Session) BroadcastStyle(ctx context.Context, stylePayload json.RawMessa
 		if err := s.pubSub.PublishStyle(ctx, s.docID, stylePayload); err != nil {
 			slog.Error("failed to publish style update to redis", "error", err, "docID", s.docID)
 		}
+	}
+}
+
+// BroadcastComment relays a comment_update to all local clients and publishes it to Redis.
+func (s *Session) BroadcastComment(ctx context.Context, commentPayload json.RawMessage) {
+	s.broadcastLocalComment(commentPayload)
+	if s.pubSub != nil {
+		if err := s.pubSub.PublishCommentUpdate(ctx, s.docID, commentPayload); err != nil {
+			slog.Error("failed to publish comment update to redis", "error", err, "docID", s.docID)
+		}
+	}
+}
+
+func (s *Session) broadcastLocalComment(commentPayload json.RawMessage) {
+	wsMsg := ws.Message{
+		Type:    ws.MsgTypeCommentUpdate,
+		DocID:   s.docID,
+		Payload: commentPayload,
+	}
+
+	var slowClients []*Client
+	s.mu.RLock()
+	for c := range s.clients {
+		select {
+		case c.send <- wsMsg:
+		default:
+			slog.Warn("client send channel full during comment broadcast; closing slow client", "userID", c.userID, "docID", s.docID)
+			slowClients = append(slowClients, c)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range slowClients {
+		_ = c.conn.Close(websocket.StatusPolicyViolation, "slow client")
 	}
 }
 
@@ -344,11 +383,12 @@ func (s *Session) Join(client *Client) {
 	// Send presence of all existing authenticated clients to the joining client
 	for existingClient := range s.clients {
 		existingUID := existingClient.UserID()
+		existingName := existingClient.UserName()
 		if existingUID != client.UserID() && !existingClient.IsPendingAuth() {
 			color := GetDeterministicColor(existingUID)
 			payload, _ := json.Marshal(ws.PresencePayload{
 				UserID:   existingUID,
-				UserName: existingUID,
+				UserName: existingName,
 				Color:    color,
 				Action:   "join",
 			})
@@ -361,18 +401,19 @@ func (s *Session) Join(client *Client) {
 	}
 	isPending := client.IsPendingAuth()
 	userID := client.UserID()
+	userName := client.UserName()
 	s.mu.Unlock()
 
 	// Only publish/broadcast JOIN presence if authentication is resolved
 	if !isPending {
 		color := GetDeterministicColor(userID)
 		if s.pubSub != nil {
-			_ = s.pubSub.SetPresence(context.Background(), s.docID, client.id, userID, userID, color)
+			_ = s.pubSub.SetPresence(context.Background(), s.docID, client.id, userID, userName, color)
 		}
 
 		payload, _ := json.Marshal(ws.PresencePayload{
 			UserID:   userID,
-			UserName: userID,
+			UserName: userName,
 			Color:    color,
 			Action:   "join",
 		})
@@ -386,11 +427,16 @@ func (s *Session) Join(client *Client) {
 }
 
 // AuthenticateClient resolves pending/guest client identity post-handshake, reconciles guest presence, and announces the authenticated identity.
-func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUserID string, role document.Role) {
+func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUserID string, newUserName string, role document.Role) {
+	if newUserName == "" {
+		newUserName = newUserID
+	}
 	client.mu.Lock()
 	oldUserID := client.userID
+	oldUserName := client.userName
 	wasPending := client.isPendingAuth
 	client.userID = newUserID
+	client.userName = newUserName
 	client.role = role
 	client.isPendingAuth = false
 	client.isGuest = false
@@ -405,10 +451,14 @@ func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUse
 			if ghostID == "" {
 				ghostID = oldUserID
 			}
+			ghostName := oldUserName
+			if ghostName == "" {
+				ghostName = "Guest"
+			}
 			// Broadcast LEAVE for the stale guest entry before the next presence snapshot is sent to other clients
 			leavePayload, _ := json.Marshal(ws.PresencePayload{
 				UserID:   ghostID,
-				UserName: ghostID,
+				UserName: ghostName,
 				Color:    GetDeterministicColor(ghostID),
 				Action:   "leave",
 			})
@@ -420,14 +470,14 @@ func (s *Session) AuthenticateClient(ctx context.Context, client *Client, newUse
 		}
 
 		color := GetDeterministicColor(newUserID)
-		_ = s.pubSub.SetPresence(ctx, s.docID, client.id, newUserID, newUserID, color)
+		_ = s.pubSub.SetPresence(ctx, s.docID, client.id, newUserID, newUserName, color)
 	}
 
 	// Broadcast JOIN Presence for the authenticated identity
 	color := GetDeterministicColor(newUserID)
 	payload, _ := json.Marshal(ws.PresencePayload{
 		UserID:   newUserID,
-		UserName: newUserID,
+		UserName: newUserName,
 		Color:    color,
 		Action:   "join",
 	})
@@ -453,16 +503,20 @@ func (s *Session) ConfirmGuest(ctx context.Context, client *Client) {
 	}
 	client.isPendingAuth = false
 	userID := client.userID
+	userName := client.userName
+	if userName == "" {
+		userName = "Guest"
+	}
 	client.mu.Unlock()
 
 	color := GetDeterministicColor(userID)
 	if s.pubSub != nil {
-		_ = s.pubSub.SetPresence(ctx, s.docID, client.id, userID, userID, color)
+		_ = s.pubSub.SetPresence(ctx, s.docID, client.id, userID, userName, color)
 	}
 
 	payload, _ := json.Marshal(ws.PresencePayload{
 		UserID:   userID,
-		UserName: userID,
+		UserName: userName,
 		Color:    color,
 		Action:   "join",
 	})
@@ -479,6 +533,7 @@ func (s *Session) Leave(client *Client) {
 	s.mu.Lock()
 	wasPending := client.IsPendingAuth()
 	userID := client.UserID()
+	userName := client.UserName()
 	if _, ok := s.clients[client]; ok {
 		delete(s.clients, client)
 		delete(s.cursors, client.id)
@@ -497,7 +552,7 @@ func (s *Session) Leave(client *Client) {
 		color := GetDeterministicColor(userID)
 		payload, _ := json.Marshal(ws.PresencePayload{
 			UserID:   userID,
-			UserName: userID,
+			UserName: userName,
 			Color:    color,
 			Action:   "leave",
 		})
@@ -524,11 +579,13 @@ func (s *Session) HandleCursor(ctx context.Context, client *Client, position int
 	s.cursors[client.id] = position
 	s.mu.Unlock()
 
-	color := GetDeterministicColor(client.userID)
+	userID := client.UserID()
+	userName := client.UserName()
+	color := GetDeterministicColor(userID)
 	payload, _ := json.Marshal(ws.CursorPayload{
 		Position: position,
-		UserID:   client.userID,
-		UserName: client.userID,
+		UserID:   userID,
+		UserName: userName,
 		Color:    color,
 	})
 

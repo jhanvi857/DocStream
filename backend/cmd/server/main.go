@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -145,6 +146,19 @@ func main() {
 
 	// Instantiate Collaboration Hub with Version service and Redis Pub/Sub
 	hub := collab.NewHub(versionService, pubSub, docService, tokenManager)
+	hub.SetUserRepository(userRepo)
+	docService.SetOnCommentChange(func(ctx context.Context, docID string, action string, comment *document.Comment, commentID string) {
+		payload, err := json.Marshal(map[string]any{
+			"action":     action,
+			"comment":    comment,
+			"comment_id": commentID,
+		})
+		if err != nil {
+			slog.Error("failed to marshal comment update", "error", err, "docID", docID)
+			return
+		}
+		hub.BroadcastCommentUpdate(ctx, docID, payload)
+	})
 	go hub.Run()
 
 	authHandler := auth.NewHandler(authService)
@@ -225,6 +239,10 @@ func main() {
 		r.Post("/documents/{id}/ws-ticket", wsHandler.IssueTicket)
 		r.Post("/documents/{id}/images", imageHandler.Upload)
 		r.Delete("/documents/{id}/images/{imageID}", imageHandler.Delete)
+		r.Post("/documents/{id}/comments", docHandler.CreateComment)
+		r.Patch("/documents/{id}/comments/{commentID}", docHandler.UpdateComment)
+		r.Post("/documents/{id}/comments/{commentID}/replies", docHandler.AddCommentReply)
+		r.Delete("/documents/{id}/comments/{commentID}", docHandler.DeleteComment)
 
 		// Typeahead/Autocomplete routes
 		r.Get("/suggest/titles", typeaheadHandler.SuggestTitles)
@@ -238,6 +256,8 @@ func main() {
 
 		r.Get("/documents/{id}", docHandler.Get)
 		r.Patch("/documents/{id}", docHandler.Update)
+		r.Get("/documents/{id}/collaborators", docHandler.GetCollaborators)
+		r.Get("/documents/{id}/comments", docHandler.ListComments)
 		r.Get("/documents/{id}/history", docHandler.History)
 		r.Get("/documents/{id}/history/reconstruct", docHandler.ReconstructVersion)
 		r.Get("/documents/{id}/suggest", typeaheadHandler.SuggestWords)

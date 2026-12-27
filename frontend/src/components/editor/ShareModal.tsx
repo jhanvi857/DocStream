@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { X, Globe, Lock, Copy, Check, UserPlus, ShieldAlert } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import { shareDocument, shareDocumentPublic, getUserID, getEmail, Document } from "@/lib/api";
+import { shareDocument, shareDocumentPublic, getDocumentCollaborators, getUserID, getEmail, Document, Collaborator } from "@/lib/api";
 
 interface LiveCollaborator {
   userID: string;
@@ -33,7 +33,8 @@ export default function ShareModal({
   const [publicRole, setPublicRole] = useState<"editor" | "viewer">(
     (doc.public_sharing_role as "editor" | "viewer") || "viewer"
   );
-  const [invitedUsers, setInvitedUsers] = useState<Array<{ email: string; role: "editor" | "viewer" }>>([]);
+  const [persistedCollaborators, setPersistedCollaborators] = useState<Collaborator[]>([]);
+  const [loadingCollaborators, setLoadingCollaborators] = useState(true);
 
   const [loadingInvite, setLoadingInvite] = useState(false);
   const [loadingPublic, setLoadingPublic] = useState(false);
@@ -45,6 +46,33 @@ export default function ShareModal({
   const currentUserID = getUserID();
   const currentEmail = getEmail();
   const isOwner = currentUserID && doc.owner_id === currentUserID;
+
+  // Load persisted collaborators from database so they survive refreshes and server restarts
+  useEffect(() => {
+    let cancelled = false;
+    const loadCollaborators = async () => {
+      setLoadingCollaborators(true);
+      try {
+        const list = await getDocumentCollaborators(doc.id);
+        if (!cancelled) {
+          setPersistedCollaborators(Array.isArray(list) ? list : []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : "Failed to load collaborators";
+          setErrorMessage(msg);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingCollaborators(false);
+        }
+      }
+    };
+    void loadCollaborators();
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id]);
 
   // Escape key closes modal
   useEffect(() => {
@@ -77,11 +105,9 @@ export default function ShareModal({
     try {
       const res = await shareDocument(doc.id, email, inviteRole);
       setSuccessMessage(res.message || `Access granted to ${email}.`);
-      setInvitedUsers((prev) => {
-        const filtered = prev.filter((u) => u.email.toLowerCase() !== email.toLowerCase());
-        return [...filtered, { email, role: inviteRole }];
-      });
       setInviteEmail("");
+      const updatedList = await getDocumentCollaborators(doc.id);
+      setPersistedCollaborators(Array.isArray(updatedList) ? updatedList : []);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to invite collaborator";
       setErrorMessage(msg);
@@ -122,42 +148,62 @@ export default function ShareModal({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Build real collaborator list (owner + live session collaborators + invited in this session)
-  const realCollaboratorRows: Array<{ id: string; label: string; initials: string; role: "Owner" | "Editor" | "Viewer"; color: string }> = [
-    {
-      id: doc.owner_id || "owner",
-      label: isOwner ? `${currentEmail ? currentEmail.split("@")[0] : "You"} (You)` : "Document Owner",
-      initials: isOwner && currentEmail ? currentEmail.substring(0, 2).toUpperCase() : "OW",
-      role: "Owner",
-      color: "#2F7CF6",
-    },
-  ];
+  // Build real collaborator list (persisted DB collaborators + live session collaborators)
+  const realCollaboratorRows: Array<{ id: string; label: string; initials: string; role: "Owner" | "Editor" | "Viewer"; color: string }> = [];
+  const seenUserIDs = new Set<string>();
 
-  const seenLabels = new Set<string>();
-  collaborators.forEach((c) => {
-    if (c.userID === doc.owner_id) return;
-    const name = c.userName.split("@")[0];
-    if (seenLabels.has(name.toLowerCase())) return;
-    seenLabels.add(name.toLowerCase());
+  const formatLabelAndInitials = (emailOrName: string, isCurrentUser: boolean) => {
+    const clean = emailOrName.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
+    if (!clean || isUuid) {
+      return {
+        label: isCurrentUser ? "You" : "Collaborator",
+        initials: isCurrentUser ? "YO" : "CO",
+      };
+    }
+    const base = clean.includes("@") ? clean.split("@")[0] : clean;
+    const initials = (base.slice(0, 2) || "CO").toUpperCase();
+    return {
+      label: isCurrentUser ? `${clean} (You)` : clean,
+      initials,
+    };
+  };
+
+  persistedCollaborators.forEach((c) => {
+    seenUserIDs.add(c.user_id);
+    const isSelf = Boolean(currentUserID && c.user_id === currentUserID);
+    const { label, initials } = formatLabelAndInitials(c.email, isSelf);
     realCollaboratorRows.push({
-      id: c.userID,
-      label: name,
-      initials: c.userName.substring(0, 2).toUpperCase(),
-      role: "Editor",
-      color: "#78816D",
+      id: c.user_id,
+      label,
+      initials,
+      role: c.role === "owner" ? "Owner" : c.role === "editor" ? "Editor" : "Viewer",
+      color: c.role === "owner" ? "#2F7CF6" : c.role === "editor" ? "#78816D" : "#5B7B9A",
     });
   });
 
-  invitedUsers.forEach((u) => {
-    const name = u.email.split("@")[0];
-    if (seenLabels.has(name.toLowerCase())) return;
-    seenLabels.add(name.toLowerCase());
+  if (realCollaboratorRows.length === 0 && !loadingCollaborators) {
     realCollaboratorRows.push({
-      id: u.email,
-      label: u.email,
-      initials: u.email.substring(0, 2).toUpperCase(),
-      role: u.role === "editor" ? "Editor" : "Viewer",
-      color: "#5B7B9A",
+      id: doc.owner_id || "owner",
+      label: isOwner ? `${currentEmail || "You"} (You)` : "Document Owner",
+      initials: isOwner && currentEmail ? currentEmail.substring(0, 2).toUpperCase() : "OW",
+      role: "Owner",
+      color: "#2F7CF6",
+    });
+  }
+
+  collaborators.forEach((c) => {
+    if (seenUserIDs.has(c.userID)) return;
+    seenUserIDs.add(c.userID);
+    const isSelf = Boolean(currentUserID && c.userID === currentUserID);
+    const display = c.userName || "Collaborator";
+    const { label, initials } = formatLabelAndInitials(display, isSelf);
+    realCollaboratorRows.push({
+      id: c.userID,
+      label,
+      initials,
+      role: "Editor",
+      color: c.color || "#78816D",
     });
   });
 

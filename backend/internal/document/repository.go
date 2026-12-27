@@ -24,6 +24,12 @@ type Repository interface {
 	GetPermission(ctx context.Context, docID string, userID string) (Role, error)
 	GetCollaborators(ctx context.Context, docID string) ([]*Collaborator, error)
 	HasAccessToDocs(ctx context.Context, userID string, docIDs []string) (map[string]bool, error)
+	ListComments(ctx context.Context, docID string) ([]*Comment, error)
+	CreateComment(ctx context.Context, comment *Comment) error
+	GetCommentByID(ctx context.Context, docID string, commentID string) (*Comment, error)
+	UpdateCommentResolved(ctx context.Context, docID string, commentID string, resolved bool) (*Comment, error)
+	AddCommentReply(ctx context.Context, docID string, commentID string, reply CommentReply) (*Comment, error)
+	DeleteComment(ctx context.Context, docID string, commentID string) error
 }
 
 type postgresRepository struct {

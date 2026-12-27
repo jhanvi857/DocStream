@@ -268,10 +268,11 @@ func (h *Handler) Share(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.Contains(err.Error(), "user not found") {
-			// Return generic 200 OK to prevent email enumeration.
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]string{"message": "If an account exists for that email, access has been granted."})
+			pkgErrors.NewNotFoundError(err.Error()).WriteJSON(w)
+			return
+		}
+		if strings.Contains(err.Error(), "cannot modify owner") {
+			pkgErrors.NewValidationError(err.Error()).WriteJSON(w)
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
@@ -288,7 +289,36 @@ func (h *Handler) Share(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"message": "If an account exists for that email, access has been granted."})
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": "Access granted to " + strings.TrimSpace(req.Email) + "."})
+}
+
+// GetCollaborators returns all persisted collaborators for a document.
+func (h *Handler) GetCollaborators(w http.ResponseWriter, r *http.Request) {
+	userID, _ := auth.GetUserIDFromContext(r.Context())
+
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		pkgErrors.NewValidationError("missing document id").WriteJSON(w)
+		return
+	}
+
+	collaborators, err := h.docService.GetCollaborators(r.Context(), id, userID)
+	if err != nil {
+		if strings.Contains(err.Error(), "forbidden") {
+			pkgErrors.NewForbiddenError("forbidden: insufficient permission").WriteJSON(w)
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			pkgErrors.NewNotFoundError("document not found").WriteJSON(w)
+			return
+		}
+		pkgErrors.NewInternalError(err.Error()).WriteJSON(w)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(collaborators)
 }
 
 // SharePublic configures public link sharing.

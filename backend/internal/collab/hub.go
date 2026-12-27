@@ -9,6 +9,7 @@ import (
 	"docstream/internal/auth"
 	"docstream/internal/crdt"
 	"docstream/internal/document"
+	"docstream/internal/user"
 	"docstream/internal/version"
 	"docstream/internal/ws"
 
@@ -35,7 +36,35 @@ type Hub struct {
 	vService     version.Service
 	pubSub       *RedisPubSub
 	docService   document.Service
+	userRepo     user.Repository
 	tokenManager *auth.TokenManager
+}
+
+// SetUserRepository configures user lookup for resolving display names/emails in presence and cursors.
+func (h *Hub) SetUserRepository(repo user.Repository) {
+	h.userRepo = repo
+}
+
+// ResolveUserName looks up a user's email/display name by ID, falling back to userID if unavailable.
+func (h *Hub) ResolveUserName(ctx context.Context, userID string) string {
+	if userID == "" {
+		return "Guest"
+	}
+	if len(userID) >= 6 && userID[:6] == "guest-" {
+		return "Guest"
+	}
+	if h.userRepo == nil {
+		return userID
+	}
+	u, err := h.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		slog.Warn("failed to resolve user display name", "userID", userID, "error", err)
+		return userID
+	}
+	if u.Email != "" {
+		return u.Email
+	}
+	return userID
 }
 
 // NewHub initializes a websocket Hub with required dependencies.
@@ -146,8 +175,9 @@ func (h *Hub) handleSessionMessage(session *Session, hm hubMessage) {
 					slog.Warn("post-handshake auth rejected: insufficient permissions", "userID", claims.UserID, "docID", session.docID)
 					return
 				}
-				session.AuthenticateClient(hm.ctx, hm.client, claims.UserID, role)
-				slog.Info("client authenticated post-handshake", "userID", claims.UserID, "docID", session.docID)
+				userName := h.ResolveUserName(hm.ctx, claims.UserID)
+				session.AuthenticateClient(hm.ctx, hm.client, claims.UserID, userName, role)
+				slog.Info("client authenticated post-handshake", "userID", claims.UserID, "userName", userName, "docID", session.docID)
 				return
 			}
 		}
@@ -282,6 +312,20 @@ func (h *Hub) GetActiveSession(docID string) *Session {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.sessions[docID]
+}
+
+// BroadcastCommentUpdate fans out a persisted comment change to all connected clients on the document.
+func (h *Hub) BroadcastCommentUpdate(ctx context.Context, docID string, payload json.RawMessage) {
+	session := h.GetActiveSession(docID)
+	if session != nil {
+		session.BroadcastComment(ctx, payload)
+		return
+	}
+	if h.pubSub != nil {
+		if err := h.pubSub.PublishCommentUpdate(ctx, docID, payload); err != nil {
+			slog.Error("failed to publish comment update to redis", "error", err, "docID", docID)
+		}
+	}
 }
 
 // Shutdown signals the Hub event loop to terminate and close active sessions.

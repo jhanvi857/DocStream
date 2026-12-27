@@ -19,6 +19,7 @@ type RedisMessage struct {
 	Type             string          `json:"type,omitempty"`
 	Op               crdt.Op         `json:"op"`
 	StylePayload     json.RawMessage `json:"style_payload,omitempty"`
+	CommentPayload   json.RawMessage `json:"comment_payload,omitempty"`
 	UserID           string          `json:"user_id,omitempty"`
 }
 
@@ -71,6 +72,30 @@ func (rps *RedisPubSub) PublishStyle(ctx context.Context, docID string, stylePay
 	channel := fmt.Sprintf("doc:%s", docID)
 	if err := rps.client.Publish(ctx, channel, payload).Err(); err != nil {
 		return fmt.Errorf("failed to publish style to Redis: %w", err)
+	}
+
+	return nil
+}
+
+// PublishCommentUpdate broadcasts a document comment change onto the Redis channel.
+func (rps *RedisPubSub) PublishCommentUpdate(ctx context.Context, docID string, commentPayload json.RawMessage) error {
+	if rps == nil || rps.client == nil {
+		return nil
+	}
+	msg := RedisMessage{
+		SenderInstanceID: rps.instanceID,
+		Type:             "comment_update",
+		CommentPayload:   commentPayload,
+	}
+
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("failed to marshal Redis comment message: %w", err)
+	}
+
+	channel := fmt.Sprintf("doc:%s", docID)
+	if err := rps.client.Publish(ctx, channel, payload).Err(); err != nil {
+		return fmt.Errorf("failed to publish comment update to Redis: %w", err)
 	}
 
 	return nil

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { DocumentItem } from "../dashboard/DocGrid";
-import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, getWSTicket, suggestMentions, selectMention, updateDocumentStyle, DocumentStyle, Document, HistoryOp } from "@/lib/api";
+import { WS_BASE_URL, getAccessToken, getUserID, getEmail, getDocumentHistory, getDocument, getWordSuggestions, uploadDocumentImage, signDocumentImage, getWSTicket, suggestMentions, selectMention, updateDocumentStyle, getDocumentComments, createDocumentComment, toggleResolveDocumentComment, replyToDocumentComment, deleteDocumentComment, DocumentStyle, Document, HistoryOp, DocumentComment } from "@/lib/api";
 import { CRDTDoc, diffAndGenerateOps, Op, CRDTChar, serializeImageBlock, generateUUID, maxCounterFromChars, parseCharCounter } from "@/lib/crdt";
 import { DOC_TEMPLATES } from "@/lib/templates";
 import { exportDocumentAsMarkdown, exportDocumentAsPDF } from "@/lib/exportDoc";
@@ -235,25 +235,39 @@ export default function EditorPreview({
   }, [doc.id]);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving">("saved");
   const [comments, setComments] = useState<Comment[]>([]);
+  const [commentError, setCommentError] = useState<string>("");
+  const [wsError, setWsError] = useState<string>("");
   const [newCommentText, setNewCommentText] = useState("");
   const [selectedText, setSelectedText] = useState("");
   const [activeTab, setActiveTab] = useState<"outline" | "history">("outline");
 
   // Real-Time States
   const [collaborators, setCollaborators] = useState<Array<{ userID: string; userName: string; color: string; position?: number | null }>>([]);
+  const collaboratorsRef = useRef(collaborators);
+  useEffect(() => {
+    collaboratorsRef.current = collaborators;
+  }, [collaborators]);
+
+  const formatUserDisplay = useCallback((userName?: string, fallbackId?: string) => {
+    const raw = (userName || fallbackId || "").trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
+    const displayName = !raw || isUuid ? "Collaborator" : (raw.includes("@") ? raw.split("@")[0] : raw);
+    const initials = (displayName.slice(0, 2) || "CO").toUpperCase();
+    return { displayName, initials };
+  }, []);
   const remoteCursors = useMemo(() => {
     const cursors: Record<string, { name: string; color: string; position: number }> = {};
     collaborators.forEach(c => {
       if (c.position !== undefined && c.position !== null) {
         cursors[c.userID] = {
-          name: c.userName,
+          name: formatUserDisplay(c.userName, c.userID).displayName,
           color: c.color,
           position: c.position
         };
       }
     });
     return cursors;
-  }, [collaborators]);
+  }, [collaborators, formatUserDisplay]);
   const [cursorCoords, setCursorCoords] = useState<Record<string, { top: number; left: number; name: string; color: string }>>({});
   const [historyOps, setHistoryOps] = useState<HistoryOp[]>([]);
   const groupedHistoryOps = useMemo(() => {
@@ -655,13 +669,31 @@ export default function EditorPreview({
       outboxRef.current = [];
     }
 
-    // Load persistent comments from localStorage
-    const savedComments = localStorage.getItem(`docstream_comments_${doc.id}`);
-    if (savedComments) {
-      setComments(JSON.parse(savedComments));
-    } else {
-      setComments([]);
-    }
+    // Load persistent comments from backend database
+    const loadComments = async () => {
+      try {
+        const list = await getDocumentComments(doc.id);
+        setComments(
+          (Array.isArray(list) ? list : []).map((c: DocumentComment) => ({
+            id: c.id,
+            author: c.author,
+            avatar: c.avatar,
+            color: "bg-slate-700",
+            text: c.text,
+            time: "",
+            createdAt: c.createdAt,
+            rangeText: c.rangeText || undefined,
+            resolved: c.resolved,
+            replies: c.replies || [],
+          }))
+        );
+        setCommentError("");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to load comments";
+        setCommentError(msg);
+      }
+    };
+    void loadComments();
 
     // Connect WebSocket with exponential backoff reconnect
     let unmounted = false;
@@ -784,7 +816,8 @@ export default function EditorPreview({
             if (localOpIDsRef.current.delete(op.id)) return; // Skip this tab's own optimistic op
             clockRef.current = Math.max(clockRef.current, parseCharCounter(op.char_id));
 
-            const senderName = collaborators.find(c => c.userID === op.user_id)?.userName || op.user_id;
+            const senderRaw = collaboratorsRef.current.find(c => c.userID === op.user_id)?.userName || op.user_id;
+            const senderName = formatUserDisplay(senderRaw, op.user_id).displayName;
 
             // Optimistically append to local history ops log
             setHistoryOps(prev => [...prev, {
@@ -848,7 +881,13 @@ export default function EditorPreview({
 
             setCollaborators(prev => {
               if (presence.action === "join") {
-                if (prev.some(c => c.userID === presence.user_id)) return prev;
+                const existing = prev.find(c => c.userID === presence.user_id);
+                if (existing) {
+                  if (presence.user_name && presence.user_name !== existing.userName) {
+                    return prev.map(c => c.userID === presence.user_id ? { ...c, userName: presence.user_name } : c);
+                  }
+                  return prev;
+                }
                 return [...prev, { userID: presence.user_id, userName: presence.user_name, color: presence.color, position: null }];
               } else {
                 return prev.filter(c => c.userID !== presence.user_id);
@@ -864,7 +903,11 @@ export default function EditorPreview({
             setCollaborators(prev => {
               const exists = prev.some(c => c.userID === cursor.user_id);
               if (exists) {
-                return prev.map(c => c.userID === cursor.user_id ? { ...c, position: cursor.position } : c);
+                return prev.map(c => c.userID === cursor.user_id ? {
+                  ...c,
+                  userName: cursor.user_name || c.userName,
+                  position: cursor.position
+                } : c);
               } else {
                 return [...prev, {
                   userID: cursor.user_id,
@@ -877,10 +920,42 @@ export default function EditorPreview({
             break;
           }
 
+          case "comment_update": {
+            const payload = msg.payload as { action?: string; comment?: DocumentComment; comment_id?: string } | undefined;
+            if (!payload) break;
+            if (payload.action === "delete" && payload.comment_id) {
+              setComments(prev => prev.filter(c => c.id !== payload.comment_id));
+            } else if ((payload.action === "create" || payload.action === "update") && payload.comment) {
+              const incoming = payload.comment;
+              const mapped: Comment = {
+                id: incoming.id,
+                author: incoming.author,
+                avatar: incoming.avatar,
+                color: "bg-slate-700",
+                text: incoming.text,
+                time: "",
+                createdAt: incoming.createdAt,
+                rangeText: incoming.rangeText || undefined,
+                resolved: incoming.resolved,
+                replies: incoming.replies || [],
+              };
+              setComments(prev => {
+                const exists = prev.some(c => c.id === mapped.id);
+                if (exists) {
+                  return prev.map(c => (c.id === mapped.id ? mapped : c));
+                }
+                return [mapped, ...prev];
+              });
+            }
+            break;
+          }
+
           case "error": {
             const errOpID = msg.payload?.op_id;
             const errCode = msg.payload?.code;
+            const errMsg = msg.payload?.error || "Sync error occurred";
             console.error("WS Application error:", msg.payload);
+            setWsError(errMsg);
             if (errOpID && (errCode === "FORBIDDEN" || errCode === "INVALID")) {
               // Permanent rejection: drop from outbox so it doesn't retry forever
               removeOpFromOutbox(errOpID);
@@ -1722,70 +1797,91 @@ export default function EditorPreview({
     return c.time && c.time !== "Just now" ? c.time : "Recently";
   };
 
-  // Handle comments
-  const handleAddComment = (e: React.FormEvent) => {
+  // Handle comments (persisted in Postgres + broadcast over WebSocket)
+  const mapApiComment = (c: DocumentComment): Comment => ({
+    id: c.id,
+    author: c.author,
+    avatar: c.avatar,
+    color: "bg-slate-700",
+    text: c.text,
+    time: "",
+    createdAt: c.createdAt,
+    rangeText: c.rangeText || undefined,
+    resolved: c.resolved,
+    replies: c.replies || [],
+  });
+
+  const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCommentText.trim()) return;
+    const text = newCommentText.trim();
+    if (!text) return;
 
-    const email = getEmail() || "you@company.com";
-    const now = new Date();
-    const formattedTime = now.toLocaleDateString([], { month: 'short', day: 'numeric' }) + " at " + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    const newComment: Comment = {
-      id: Date.now().toString(),
-      author: email.split("@")[0],
-      avatar: email.substring(0, 2).toUpperCase(),
-      color: "bg-slate-700",
-      text: newCommentText.trim(),
-      time: formattedTime,
-      createdAt: now.toISOString(),
-      rangeText: selectedText || undefined
-    };
-
-    const updated = [newComment, ...comments];
-    setComments(updated);
-    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
-
-    setNewCommentText("");
-    setSelectedText("");
+    setCommentError("");
+    try {
+      const created = await createDocumentComment(doc.id, text, selectedText || undefined);
+      const mapped = mapApiComment(created);
+      setComments((prev) => (prev.some((c) => c.id === mapped.id) ? prev : [mapped, ...prev]));
+      setNewCommentText("");
+      setSelectedText("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to post comment";
+      setCommentError(msg);
+    }
   };
 
-  const handleDeleteComment = (commentId: string) => {
-    const updated = comments.filter(c => c.id !== commentId);
-    setComments(updated);
-    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
+  const handleDeleteComment = async (commentId: string) => {
+    setCommentError("");
+    try {
+      await deleteDocumentComment(doc.id, commentId);
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete comment";
+      setCommentError(msg);
+    }
   };
 
-  const handleClearAllComments = () => {
+  const handleClearAllComments = async () => {
+    setCommentError("");
+    for (const c of comments) {
+      try {
+        await deleteDocumentComment(doc.id, c.id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to clear comments";
+        setCommentError(msg);
+        return;
+      }
+    }
     setComments([]);
-    localStorage.removeItem(`docstream_comments_${doc.id}`);
   };
 
-  const handleToggleResolveComment = (commentId: string) => {
-    const updated = comments.map((c) =>
-      c.id === commentId ? { ...c, resolved: !c.resolved } : c
-    );
-    setComments(updated);
-    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
+  const handleToggleResolveComment = async (commentId: string) => {
+    const target = comments.find((c) => c.id === commentId);
+    if (!target) return;
+    setCommentError("");
+    try {
+      const updated = await toggleResolveDocumentComment(doc.id, commentId, !target.resolved);
+      const mapped = mapApiComment(updated);
+      setComments((prev) => prev.map((c) => (c.id === commentId ? mapped : c)));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to update comment";
+      setCommentError(msg);
+    }
   };
 
-  const handleAddReply = (commentId: string) => {
-    if (!replyText.trim()) return;
-    const email = getEmail() || "you@company.com";
-    const newReply: CommentReply = {
-      id: Date.now().toString(),
-      author: email.split("@")[0],
-      avatar: email.substring(0, 2).toUpperCase(),
-      text: replyText.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    const updated = comments.map((c) =>
-      c.id === commentId ? { ...c, replies: [...(c.replies || []), newReply] } : c
-    );
-    setComments(updated);
-    localStorage.setItem(`docstream_comments_${doc.id}`, JSON.stringify(updated));
-    setReplyText("");
-    setReplyingToId(null);
+  const handleAddReply = async (commentId: string) => {
+    const text = replyText.trim();
+    if (!text) return;
+    setCommentError("");
+    try {
+      const updated = await replyToDocumentComment(doc.id, commentId, text);
+      const mapped = mapApiComment(updated);
+      setComments((prev) => prev.map((c) => (c.id === commentId ? mapped : c)));
+      setReplyText("");
+      setReplyingToId(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to add reply";
+      setCommentError(msg);
+    }
   };
 
   // Smooth scroll helper for Table of Contents anchors
@@ -1978,7 +2074,7 @@ export default function EditorPreview({
             <AnimatePresence initial={false}>
               {collaborators.slice(0, 4).map((c) => {
                 const bg = getCursorColor(c.userID);
-                const initials = c.userName.substring(0, 2).toUpperCase();
+                const { displayName, initials } = formatUserDisplay(c.userName, c.userID);
                 return (
                   <motion.div
                     key={c.userID}
@@ -1986,7 +2082,7 @@ export default function EditorPreview({
                     animate={{ opacity: 1, x: 0, scale: 1 }}
                     exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
                     transition={{ duration: 0.2, ease: easeCurve }}
-                    title={c.userName.split("@")[0]}
+                    title={displayName}
                     className="h-7 w-7 rounded-full text-white font-semibold text-[10px] flex items-center justify-center ring-2 ring-canvas select-none shadow-xs"
                     style={{ backgroundColor: bg }}
                   >
@@ -2907,20 +3003,40 @@ export default function EditorPreview({
                   <p className="text-xs text-muted italic">Only you are viewing this document.</p>
                 ) : (
                   <div className="space-y-1.5">
-                    {collaborators.map((c) => (
-                      <div key={c.userID} className="flex items-center gap-2 text-xs">
-                        <span
-                          className="h-5 w-5 rounded-full text-white text-[9px] font-semibold flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: getCursorColor(c.userID) }}
-                        >
-                          {c.userName.substring(0, 2).toUpperCase()}
-                        </span>
-                        <span className="text-ink font-medium truncate">{c.userName.split("@")[0]}</span>
-                      </div>
-                    ))}
+                    {collaborators.map((c) => {
+                      const { displayName, initials } = formatUserDisplay(c.userName, c.userID);
+                      return (
+                        <div key={c.userID} className="flex items-center gap-2 text-xs">
+                          <span
+                            className="h-5 w-5 rounded-full text-white text-[9px] font-semibold flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: getCursorColor(c.userID) }}
+                          >
+                            {initials}
+                          </span>
+                          <span className="text-ink font-medium truncate">{displayName}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
+
+              {(commentError || wsError) && (
+                <div className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-danger/10 border border-danger/20 px-3 py-2 text-xs text-danger">
+                  <span className="truncate">{commentError || wsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCommentError("");
+                      setWsError("");
+                    }}
+                    aria-label="Dismiss error"
+                    className="text-danger/80 hover:text-danger shrink-0 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
 
               {/* New Comment Form */}
               <form onSubmit={handleAddComment} className="mb-4 bg-paper border border-border rounded-xl p-3 space-y-2">
