@@ -23,6 +23,8 @@ import (
 	"nhooyr.io/websocket"
 )
 
+const maxSessionOpsQueue = 50000
+
 type lifecycleKind int
 
 const (
@@ -50,7 +52,10 @@ type Session struct {
 	pubSub          *RedisPubSub
 	subMu           sync.Mutex
 	cancelSub       context.CancelFunc
-	opsChan         chan hubMessage
+	opsMu           sync.Mutex
+	opsQueue        []hubMessage
+	opsNotify       chan struct{}
+	opsClosed       bool
 	lifecycleMu     sync.Mutex
 	lifecycleQueue  []lifecycleEvent
 	lifecycleNotify chan struct{}
@@ -76,7 +81,7 @@ func NewSession(docID string, vService version.Service, pubSub *RedisPubSub) *Se
 		snapshotVersion: 0,
 		loadedChan:      make(chan struct{}),
 		cursors:         make(map[string]int),
-		opsChan:         make(chan hubMessage, 1000),
+		opsNotify:       make(chan struct{}, 1),
 		lifecycleNotify: make(chan struct{}, 1),
 		dirty:           true,
 		wordsTrie:       trie.NewTrie(10000),
@@ -132,6 +137,34 @@ func (s *Session) drainLifecycle(h *Hub) {
 	}
 }
 
+// EnqueueOp appends an incoming client message to the session's queue without blocking Hub.Run.
+// Returns false if the session is closed or exceeds maxSessionOpsQueue.
+func (s *Session) EnqueueOp(hm hubMessage) bool {
+	s.opsMu.Lock()
+	if s.opsClosed || len(s.opsQueue) >= maxSessionOpsQueue {
+		s.opsMu.Unlock()
+		return false
+	}
+	s.opsQueue = append(s.opsQueue, hm)
+	s.opsMu.Unlock()
+	select {
+	case s.opsNotify <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// CloseOps marks the session's operation queue closed and wakes the worker to exit.
+func (s *Session) CloseOps() {
+	s.opsMu.Lock()
+	s.opsClosed = true
+	s.opsMu.Unlock()
+	select {
+	case s.opsNotify <- struct{}{}:
+	default:
+	}
+}
+
 // StartWorker spins up the worker goroutine to process lifecycle and operation events sequentially.
 func (s *Session) StartWorker(h *Hub) {
 	go func() {
@@ -141,15 +174,28 @@ func (s *Session) StartWorker(h *Hub) {
 		}
 		for {
 			s.drainLifecycle(h)
+
+			s.opsMu.Lock()
+			if len(s.opsQueue) > 0 {
+				batch := s.opsQueue
+				s.opsQueue = nil
+				s.opsMu.Unlock()
+				for _, hm := range batch {
+					s.drainLifecycle(h)
+					h.handleSessionMessage(s, hm)
+				}
+				continue
+			}
+			closed := s.opsClosed
+			s.opsMu.Unlock()
+			if closed {
+				return
+			}
+
 			select {
 			case <-s.lifecycleNotify:
 				s.drainLifecycle(h)
-			case hm, ok := <-s.opsChan:
-				if !ok {
-					return
-				}
-				s.drainLifecycle(h)
-				h.handleSessionMessage(s, hm)
+			case <-s.opsNotify:
 			}
 		}
 	}()

@@ -93,7 +93,7 @@ func (h *Hub) Run() {
 			h.mu.Lock()
 			for docID, session := range h.sessions {
 				session.Close()
-				close(session.opsChan)
+				session.CloseOps()
 				delete(h.sessions, docID)
 			}
 			h.mu.Unlock()
@@ -114,7 +114,7 @@ func (h *Hub) Run() {
 			h.mu.Lock()
 			if current, ok := h.sessions[session.docID]; ok && current == session {
 				session.Close()
-				close(session.opsChan)
+				session.CloseOps()
 				delete(h.sessions, session.docID)
 			}
 			h.mu.Unlock()
@@ -135,7 +135,7 @@ func (h *Hub) Run() {
 			h.mu.Lock()
 			if current, ok := h.sessions[session.docID]; ok && current == session && session.IsEmpty() {
 				session.Close()
-				close(session.opsChan)
+				session.CloseOps()
 				delete(h.sessions, session.docID)
 				slog.Info("session closed (no active clients)", "docID", session.docID)
 			}
@@ -146,10 +146,17 @@ func (h *Hub) Run() {
 			session, ok := h.sessions[hm.client.docID]
 			h.mu.RUnlock()
 			if ok {
-				select {
-				case session.opsChan <- hm:
-				default:
-					slog.Warn("session ops channel full; dropping message", "docID", session.docID)
+				if !session.EnqueueOp(hm) {
+					slog.Warn("session ops queue full or closed; rejecting message", "docID", session.docID, "type", hm.message.Type)
+					errPayload, _ := json.Marshal(ws.ErrorPayload{
+						Error: "server busy, please retry",
+						Code:  "QUEUE_FULL",
+					})
+					session.SendToClient(hm.client, ws.Message{
+						Type:    ws.MsgTypeError,
+						DocID:   session.docID,
+						Payload: errPayload,
+					})
 				}
 			} else {
 				slog.Warn("operation discarded for non-existent session", "docID", hm.client.docID)
