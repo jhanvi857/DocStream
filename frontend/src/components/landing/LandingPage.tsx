@@ -306,7 +306,7 @@ export default function LandingPage({
             <div className="rounded-2xl sm:rounded-[22px] bg-slate-950 border border-slate-200/90 shadow-[0_28px_70px_-15px_rgba(15,23,42,0.16)] overflow-hidden text-left">
               {/* Hero Demo Video */}
               <video
-                src="/docstream_demo_edited_final(1).mp4"
+                src="/docstream_demo_edited_final.mp4"
                 poster="/assets/screenshots/hero-editor.png"
                 autoPlay
                 loop
