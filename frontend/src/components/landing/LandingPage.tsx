@@ -303,117 +303,19 @@ export default function LandingPage({
             </div>
 
             {/* Showcase Frame */}
-            <div className="rounded-2xl sm:rounded-[22px] bg-white border border-slate-200/90 shadow-[0_28px_70px_-15px_rgba(15,23,42,0.16)] overflow-hidden text-left">
-              {/* Screenshot 1: Hero Editor */}
-              <ScreenshotFrame
-                src="/assets/screenshots/hero-editor.png"
-                alt="DocStream live collaborative editor"
-                className="w-full aspect-[2/1] bg-white"
-                fallback={
-                  <div className="w-full h-full grid grid-cols-12 bg-white">
-                    {/* Left Mini Sidebar */}
-                    <div className="hidden sm:flex col-span-3 border-r border-slate-100 bg-[#FAFCFF] p-4 flex-col justify-between">
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                          <span>Workspace</span>
-                          <span>⌘K</span>
-                        </div>
-                        <div className="space-y-1 text-[12.5px]">
-                          <div className="px-2.5 py-1.5 rounded-lg bg-[#EAF2FF] text-[#1D4ED8] font-medium flex items-center gap-2">
-                            <FileText className="w-3.5 h-3.5" />
-                            Launch notes
-                          </div>
-                          <div className="px-2.5 py-1.5 rounded-lg text-slate-600 flex items-center gap-2">
-                            <FileText className="w-3.5 h-3.5 text-slate-400" />
-                            CRDT Architecture
-                          </div>
-                          <div className="px-2.5 py-1.5 rounded-lg text-slate-600 flex items-center gap-2">
-                            <FileText className="w-3.5 h-3.5 text-slate-400" />
-                            Product Roadmap
-                          </div>
-                          <div className="px-2.5 py-1.5 rounded-lg text-slate-600 flex items-center gap-2">
-                            <History className="w-3.5 h-3.5 text-slate-400" />
-                            Version History
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        WebSocket connected
-                      </div>
-                    </div>
-
-                    {/* Main Document Canvas */}
-                    <div className="col-span-12 sm:col-span-9 p-6 sm:p-10 space-y-5">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-                        <div className="flex items-center gap-2 text-xs text-slate-400">
-                          <span>Docs</span>
-                          <span>/</span>
-                          <span className="text-slate-600 font-medium">Launch notes</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 rounded-full bg-slate-100 text-[11px] font-medium text-slate-600">
-                            Share
-                          </span>
-                          <span className="px-2.5 py-1 rounded-full bg-[#2F7CF6] text-[11px] font-medium text-white">
-                            Export
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="space-y-4 max-w-xl">
-                        <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
-                          Launch notes
-                        </h2>
-                        <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed">
-                          Real-time sync is now running across every active session with deterministic{" "}
-                          <span className="bg-[#EAF2FF] text-[#1D4ED8] px-1 rounded">
-                            CRDT conflict resolution
-                          </span>
-                          <span className="inline-block w-0.5 h-4 bg-[#2F7CF6] align-middle ml-0.5 animate-pulse" />
-                          <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2F7CF6] text-white align-middle">
-                            Alex
-                          </span>{" "}
-                          and automatic 100-op snapshots.
-                        </p>
-
-                        <div className="pt-2 space-y-2.5">
-                          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Action items
-                          </div>
-                          {[
-                            { text: "Verify Redis pub/sub multi-instance fan-out", done: true },
-                            { text: "Test reconnect replay from snapshot v14", done: true },
-                            {
-                              text: "Invite design & product leads as editors",
-                              done: false,
-                              cursor: "Riya",
-                            },
-                          ].map((item, i) => (
-                            <div key={i} className="flex items-center gap-2.5 text-sm text-slate-700">
-                              <span
-                                className={`w-4 h-4 rounded flex items-center justify-center border ${item.done
-                                  ? "bg-[#2F7CF6] border-[#2F7CF6] text-white"
-                                  : "border-slate-300 bg-white"
-                                  }`}
-                              >
-                                {item.done && <Check className="w-2.5 h-2.5" />}
-                              </span>
-                              <span className={item.done ? "line-through text-slate-400" : ""}>
-                                {item.text}
-                              </span>
-                              {item.cursor && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500 text-white">
-                                  {item.cursor}
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                }
+            <div className="rounded-2xl sm:rounded-[22px] bg-slate-950 border border-slate-200/90 shadow-[0_28px_70px_-15px_rgba(15,23,42,0.16)] overflow-hidden text-left">
+              {/* Hero Demo Video */}
+              <video
+                src="/docstream_demo_edited_final(1).mp4"
+                poster="/assets/screenshots/hero-editor.png"
+                autoPlay
+                loop
+                muted
+                playsInline
+                controls
+                preload="metadata"
+                aria-label="DocStream product demo video"
+                className="w-full h-auto block bg-slate-950"
               />
             </div>
 
@@ -977,8 +879,8 @@ export default function LandingPage({
                         <span
                           key={f}
                           className={`px-2 py-0.5 rounded-md border ${i === 3
-                              ? "bg-white border-[#2F7CF6] text-[#2F7CF6] font-semibold"
-                              : "bg-white/70 border-slate-200/70"
+                            ? "bg-white border-[#2F7CF6] text-[#2F7CF6] font-semibold"
+                            : "bg-white/70 border-slate-200/70"
                             }`}
                         >
                           {f}
@@ -1008,8 +910,8 @@ export default function LandingPage({
                         <div
                           key={tpl.name}
                           className={`rounded-xl px-3 py-1.5 border flex items-center justify-between ${i === 0
-                              ? "bg-white border-[#2F7CF6]/40 shadow-2xs"
-                              : "bg-white/80 border-slate-200/70"
+                            ? "bg-white border-[#2F7CF6]/40 shadow-2xs"
+                            : "bg-white/80 border-slate-200/70"
                             }`}
                         >
                           <div className="min-w-0">
@@ -1152,11 +1054,10 @@ export default function LandingPage({
                       ].map((row) => (
                         <div
                           key={row.label}
-                          className={`rounded-lg px-2.5 py-1 flex items-center justify-between text-[10.5px] ${
-                            row.active
+                          className={`rounded-lg px-2.5 py-1 flex items-center justify-between text-[10.5px] ${row.active
                               ? "bg-[#EAF2FF] text-[#1D4ED8] font-semibold"
                               : "text-slate-600"
-                          }`}
+                            }`}
                         >
                           <span>{row.label}</span>
                           <span className="font-mono text-[9.5px] text-slate-400">{row.key}</span>
